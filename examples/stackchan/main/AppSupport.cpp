@@ -2,6 +2,9 @@
 #include "AppSupport.hpp"
 #include "AppPolicy.hpp"
 #include "Board.hpp"
+#ifdef STACKCHAN_FACE
+#include "FaceAnimation.hpp"
+#endif
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_log.h"
@@ -32,7 +35,12 @@ esp_err_t read_audio(void *ctx, int16_t *data, size_t samples) {
 esp_err_t write_audio(void *ctx, const int16_t *data, size_t samples) {
   return write_pcm(quiet_test.load(), data, samples,
                    [ctx](const int16_t *pcm, size_t n) {
-                     return board::audio_write(ctx, pcm, n);
+                     const auto result = board::audio_write(ctx, pcm, n);
+#ifdef STACKCHAN_FACE
+                     if (result == ESP_OK)
+                       face::speaker.push(pcm, n);
+#endif
+                     return result;
                    });
 }
 esp_err_t capture_photo(void *ctx, uint8_t *jpeg, size_t capacity,

@@ -1,0 +1,56 @@
+#include "TrackingPolicy.hpp"
+#include <cassert>
+#include <limits>
+using namespace stackchan::tracking;
+
+int main() {
+  Filter f;
+  assert(!f.update(0, 80, 60, true).found);
+  auto target = f.update(200, 82, 62, true);
+  assert(target.found && target.eyes.x > 0 && target.eyes.y < 0);
+  assert(!target.step.moving());
+  target = f.update(400, 80, 60, true);
+  assert(target.step.x == 5 && target.step.y == 4);
+  assert(!f.update(600, 80, 60, false).found);
+  assert(!f.update(800, 240, 185, true).found);
+  f.update(1000, 239, 186, true);
+  target = f.update(1200, 240, 185, true);
+  assert(target.eyes.x < 0 && target.eyes.y > 0);
+  assert(target.step.x == -5 && target.step.y == -4);
+  assert(!f.update(1400, 30, 60, true).found);
+  assert(!f.update(2400, 30, 60, true).found);
+  assert(!f.update(2450, 320, 12, true).found);
+  for (int i = 0; i < 100; ++i)
+    assert(!f.update(2500 + i * 140, 160 + i % 22, 103, true).step.moving());
+
+  Filter gaze;
+  gaze.update(0, 160, 120, true);
+  gaze.update(133, 166, 124, true);
+  target = gaze.update(266, 198, 148, true);
+  assert(target.eyes.x == -8 && target.eyes.y == 5);
+  assert(!target.step.moving()); // Eye prediction cannot trigger motion.
+  target = gaze.update(600, 190, 141, true);
+  assert(target.eyes.x == -5 && target.eyes.y == 3);
+  assert(!gaze.update(733, 0, 0, false).found);
+  assert(!gaze.update(866, 0, 0, true).found);
+  target = gaze.update(999, 0, 0, true);
+  assert(target.eyes.x == 16 && target.eyes.y == -10);
+  assert(!target.step.moving());
+
+  int y = 0, p = 0;
+  assert(!bounded_step(0, 9.9, {5, 4}, y, p));
+  assert(!bounded_step(26, 15, {-5, 0}, y, p));
+  assert(!bounded_step(0, 15, {6, 0}, y, p));
+  assert(!bounded_step(0, 15, {0, 5}, y, p));
+  assert(!bounded_step(std::numeric_limits<double>::quiet_NaN(), 15, {5, 0}, y, p));
+  assert(!bounded_step(24, 33, {5, 4}, y, p));
+  assert(bounded_step(-0.62, 14.69, {-5, 4}, y, p) && y == -6 && p == 19);
+  for (int x = -400; x <= 400; ++x)
+    for (int z = 100; z <= 600; ++z)
+      for (auto step : {Offset{5, 4}, Offset{-5, -4}, Offset{0, 4}}) {
+        if (!bounded_step(x / 10., z / 10., step, y, p))
+          continue;
+        assert(y >= -25 && y <= 25 && p >= 10 && p <= 34);
+        assert(std::abs(y * 10 - x) <= 55 && std::abs(p * 10 - z) <= 45);
+      }
+}

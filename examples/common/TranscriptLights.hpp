@@ -50,7 +50,8 @@ public:
     }
   }
   void hold(int64_t now) { last_step_ = now; }
-  bool step(int64_t now, LightMode mode, LightFrame<Count> &frame) {
+  bool step(int64_t now, LightMode mode, LightFrame<Count> &frame,
+            uint32_t tint = 0) {
     if (last_step_ >= 0 && now - last_step_ < FRAME_US)
       return false;
     const float dt = last_step_ < 0
@@ -93,7 +94,12 @@ public:
             0.61f + 0.08f * activity_ + (0.13f + 0.04f * activity_) * breath;
         // Violet idle dreams; otherwise teal/cyan/blue or amber/gold. Keep
         // separation after hardware dimming and stay lit at pulse troughs.
-        if (mode == LightMode::wander) {
+        if (mode == LightMode::active && tint) {
+          const float pulse = gain * (1.f + 0.16f * wave);
+          target[0] = ((tint >> 16) & 255) * pulse;
+          target[1] = ((tint >> 8) & 255) * pulse;
+          target[2] = (tint & 255) * pulse;
+        } else if (mode == LightMode::wander) {
           target[0] = (155.f + 25 * wave) * gain;
           target[1] = (55.f + 16 * wave) * gain;
           target[2] = (240.f + 10 * wave) * gain;

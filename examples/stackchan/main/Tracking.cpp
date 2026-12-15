@@ -1,0 +1,151 @@
+#include "Tracking.hpp"
+#include "ExpressionTool.hpp"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "human_face_detect.hpp"
+#include "live_esp32.h"
+
+namespace stackchan::tracking {
+namespace {
+constexpr char TAG[] = "FaceTrack";
+Filter filter;
+std::atomic<uint32_t> hold_until{0};
+uint32_t stream_epoch, last_step, last_report;
+std::atomic<uint32_t> frames{0}, hits{0}, moves{0}, last_seen{0};
+uint32_t ms() { return uint32_t(esp_timer_get_time() / 1000); }
+
+bool running() {
+  if (!enabled || pauses || epoch.load() != stream_epoch)
+    return false;
+  live_esp32_status_t s{};
+  live_esp32_status(&s);
+  return !s.photo_busy && !s.tool_busy && !s.muted && (!s.busy || s.active);
+}
+bool cancelled(void *) {
+  return !face::gestures_enabled.load() || !running();
+}
+void clear() {
+  locked = false;
+  gaze = 0;
+}
+void consume(uint8_t *data) {
+  // This memory belongs to the dequeued V4L2 buffer, only until we return.
+  static HumanFaceDetect detector;
+  dl::image::img_t img{data, 320, 240, dl::image::DL_IMAGE_PIX_TYPE_RGB565BE};
+  const uint32_t began = ms();
+  const auto &faces = detector.run(img);
+  const auto now = ms();
+  if (!running())
+    return;
+  ++frames;
+  int x = -1, y = -1;
+  if (faces.size() == 1 && now - began < 600) {
+    const auto &f = faces.front();
+    const auto &b = f.box;
+    if (f.score >= 0.72f && b.size() >= 4 && b[2] - b[0] >= 30 &&
+        b[3] - b[1] >= 30) {
+      x = (b[0] + b[2]) / 2;
+      y = (b[1] + b[3]) / 2;
+    }
+  }
+  auto target = filter.update(now, x, y, x >= 0);
+  if (target.found) {
+    ++hits;
+    gaze = unsigned(target.eyes.x + 32) | (unsigned(target.eyes.y + 32) << 8);
+    last_seen = now;
+  } else {
+    gaze = 0;
+  }
+  const bool changed = locked.exchange(target.found) != target.found;
+  if (changed || now - last_report >= 5000) {
+    ESP_LOGI(TAG, "locked=%d count=%u infer_ms=%u eyes=%d,%d stack_min=%u",
+             target.found, unsigned(faces.size()), unsigned(now - began),
+             target.eyes.x, target.eyes.y, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    last_report = now;
+  }
+  const auto hold = hold_until.load();
+  if (hold && int32_t(now - hold) >= 0) {
+    auto expected = hold;
+    hold_until.compare_exchange_strong(expected, 0);
+  }
+  if (target.step.moving() && !hold_until && now - last_step >= 2000 &&
+      !cancelled(nullptr)) {
+    last_step = now;
+    const auto result = move(target.step, cancelled, nullptr);
+    filter = {};
+    if (result == ESP_OK)
+      ++moves;
+    else if (result == ESP_FAIL) {
+      ESP_LOGE(TAG, "Motion fault, stopping tracking");
+      enable(false);
+    }
+    ESP_LOGI(TAG, "step=%d,%d result=%s", target.step.x, target.step.y,
+             esp_err_to_name(result));
+  }
+  vTaskDelay(pdMS_TO_TICKS(15));
+}
+
+void task(void *) {
+  unsigned failures = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(150));
+    stream_epoch = epoch.load();
+    if (!running())
+      continue;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2 * 1024 * 1024 ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) < 8192) {
+      ESP_LOGW(TAG, "Low memory; tracking disabled");
+      enable(false);
+      continue;
+    }
+    filter = {};
+    ESP_LOGI(TAG, "Local camera starting");
+    const auto err = board::track_stream(running, consume);
+    clear();
+    ESP_LOGI(TAG, "Local camera released: %s", esp_err_to_name(err));
+    if (err == ESP_OK)
+      failures = 0;
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE && ++failures >= 3) {
+      ESP_LOGW(TAG, "Repeated capture failure, disabling tracking");
+      enable(false);
+      failures = 0;
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+}
+} // namespace
+
+void init() {
+  TaskHandle_t handle;
+  available = xTaskCreatePinnedToCoreWithCaps(
+      task, "face_track", 24 * 1024, nullptr, 1, &handle, 1,
+      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
+  status();
+}
+void yield_head() {
+  // Let an explicit command keep its pose while visual gaze remains active.
+  hold_until.store(ms() + 8000);
+}
+void enable(bool on) {
+  const bool next = on && available.load();
+  if (enabled.exchange(next) == next)
+    return;
+  ++epoch;
+  clear();
+  status();
+}
+Offset eyes() {
+  const auto value = gaze.load();
+  if (!enabled || !locked || !value || ms() - last_seen.load() > 900)
+    return {};
+  return {int(value & 255) - 32, int(value >> 8) - 32};
+}
+void status() {
+  ESP_LOGI(TAG, "available=%d enabled=%d locked=%d frames=%u hits=%u moves=%u",
+           int(available.load()), int(enabled.load()), int(locked.load()),
+           unsigned(frames.load()), unsigned(hits.load()), unsigned(moves.load()));
+}
+} // namespace stackchan::tracking

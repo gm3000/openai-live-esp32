@@ -1,4 +1,8 @@
 #include "Board.hpp"
+#ifdef STACKCHAN_FACE
+#include "FaceView.hpp"
+#include "Tracking.hpp"
+#endif
 #include "CaptionText.hpp"
 #include "LiveFonts.h"
 #include "TranscriptPage.hpp"
@@ -19,11 +23,19 @@ static_assert(LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR == 6 &&
                   LVGL_VERSION_PATCH == 0,
               "Build with the LVGL version pinned in idf_component.yml");
 
+#ifdef STACKCHAN_ZH_CAPTIONS
+LV_FONT_DECLARE(stackchan_zh)
+#endif
+
 namespace board {
 namespace {
 constexpr int CONTENT_HEIGHT = 176, LINE_WIDTH = 292;
 constexpr uint32_t STANDBY_COLOR = 0xC1AE88;
+#ifdef STACKCHAN_ZH_CAPTIONS
+const lv_font_t *caption_font = &stackchan_zh;
+#else
 const lv_font_t *caption_font = &live_font_22;
+#endif
 bool control_large = false;
 uint32_t button_color = UINT32_MAX;
 struct DisplayProfile {
@@ -120,9 +132,12 @@ void press(lv_event_t *) {
   ++button_actions;
   live_esp32_status_t state{};
   live_esp32_status(&state);
-  if (state.busy)
+  if (state.busy) {
+#ifdef STACKCHAN_FACE
+    stackchan::tracking::enable(false);
+#endif
     live_esp32_stop();
-  else if (wifi_ready())
+  } else if (wifi_ready())
     live_esp32_start();
 }
 void reveal_controls(lv_event_t *) {
@@ -151,6 +166,9 @@ void movie_rendered(lv_event_t *event) {
 }
 void render_captions() {
   live_esp32_transcripts(&snapshot);
+#ifdef STACKCHAN_FACE
+  stackchan::face::observe(snapshot);
+#endif
   live_caption_view::simplify(snapshot, glyph);
   auto next_line = [&](const char *value) {
     lv_text_attributes_t attributes{};
@@ -203,10 +221,18 @@ void render_captions() {
     }
     y += 2;
   }
-  for (; index < std::size(lines); ++index) {
-    show(lines[index], false);
-    show(dots[index], false);
+  // Keep index at the end of the current page. Hidden labels retain old text.
+  for (auto unused = index; unused < std::size(lines); ++unused) {
+    show(lines[unused], false);
+    show(dots[unused], false);
   }
+#ifdef STACKCHAN_FACE
+  while (index && !*lv_label_get_text(lines[index - 1]))
+    --index;
+  if (index)
+    stackchan::face::caption(lv_label_get_text(lines[index - 1]),
+                             lv_obj_get_style_text_color(lines[index - 1], LV_PART_MAIN));
+#endif
   revision = snapshot.revision;
 }
 } // namespace
@@ -247,6 +273,9 @@ void view_init(const char *title) {
     values[i] = label(usage, 90, i * 26, 206, profile->assistant);
     lv_obj_set_style_text_font(values[i], &live_font_16, 0);
   }
+#ifdef STACKCHAN_FACE
+  stackchan::face::init(screen, caption_font);
+#endif
   button = lv_button_create(screen);
   lv_obj_set_size(button, 156, 40);
   lv_obj_set_pos(button, 82, 193);
@@ -357,7 +386,14 @@ void view_update() {
     movie_last_render_us = 0;
   const bool transcripts = state.active && !movie;
   show(photo_label, state.photo_busy);
+#ifdef STACKCHAN_FACE
+  const bool face = stackchan::face::update(state, wifi_ready(),
+                                             shown_photo || display_test || movie);
+  const bool large_start = false;
+#else
+  constexpr bool face = false;
   const bool large_start = !state.active && !final && !state.busy;
+#endif
   if (large_start != control_large) {
     lv_obj_set_size(button, large_start ? 240 : 156, large_start ? 80 : 40);
     lv_obj_set_pos(button, large_start ? 40 : 82, large_start ? 153 : 193);
@@ -366,13 +402,13 @@ void view_update() {
     control_large = large_start;
     lv_obj_center(button_text);
   }
-  show(welcome, !state.active && !final && !movie);
+  show(welcome, !face && !state.active && !final && !movie);
   const char *status = wifi_ready() ? state.status : "Connecting Wi-Fi...";
-  show(status_label, !state.active && !final && !movie &&
+  show(status_label, !face && !state.active && !final && !movie &&
                          strcmp(status, "Ready - tap Start") != 0);
   const bool conversation_visible = transcripts && !shown_photo;
-  show(captions, conversation_visible);
-  show(usage, final && !movie);
+  show(captions, conversation_visible && !face);
+  show(usage, final && !movie && !face);
   show(button, controls || shown_photo || !movie);
   text(status_label, status);
   show(session_badge, conversation_visible);

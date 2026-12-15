@@ -2,8 +2,10 @@
 // Hardware protocol adapted from M5Stack StackChan-BSP and FTServo (MIT).
 // See third_party/stackchan/ for notices and the pinned source reference.
 #include "Motion.hpp"
+#include "Tracking.hpp"
 #include "Lights.hpp"
 #include "MotionPolicy.hpp"
+#include "ExpressionTool.hpp"
 #include "bsp/m5stack_core_s3.h"
 #include "driver/uart.h"
 #include "esp_log.h"
@@ -141,7 +143,12 @@ void report(char *out, size_t cap, const Feedback &yaw, const Feedback &pitch) {
       yaw.temperature, pitch.temperature, yaw.load, pitch.load);
 }
 } // namespace
-void cancel_motion() { ++cancel_epoch; }
+void cancel_motion() {
+  ++cancel_epoch;
+#ifdef STACKCHAN_FACE
+  tracking::enable(false);
+#endif
+}
 
 void init() {
   bus_lock = xSemaphoreCreateMutex();
@@ -269,16 +276,41 @@ void init() {
            version, yaw_zero, pitch_zero, yaw.position, pitch.position);
 }
 
-esp_err_t execute_tool(void *, const char *name, const char *arguments,
+static esp_err_t perform(const tracking::Offset *follow, const char *name, const char *arguments,
                        char *out, size_t cap, bool (*cancelled)(void *),
                        void *context) {
   if (!out || cap < 128 || !name || !arguments || !cancelled)
     return ESP_ERR_INVALID_ARG;
   out[0] = 0;
+  const uint32_t epoch = cancel_epoch.load();
+  face::Gesture gesture = face::Gesture::None;
+#ifdef STACKCHAN_FACE
+  if (!strcmp(name, "set_expression")) {
+    face::Expression request;
+    if (!face::parse_expression(arguments, request)) {
+      snprintf(out, cap, "Invalid expression parameters.");
+      return ESP_ERR_INVALID_ARG;
+    }
+    if (cancelled(context) || cancel_epoch.load() != epoch) {
+      snprintf(out, cap, "Expression cancelled.");
+      return ESP_ERR_INVALID_STATE;
+    }
+    face::pending.store(face::pack(request));
+    ESP_LOGI(TAG, "Expression=%s intensity=%u duration_ms=%u",
+             face::palette[unsigned(request.mood)].name, request.intensity,
+             request.duration);
+    gesture = request.gesture;
+    if (gesture == face::Gesture::None || !face::gestures_enabled.load()) {
+      snprintf(out, cap, "Expression accepted. No gesture performed.");
+      return ESP_OK;
+    }
+  }
+#endif
+  const bool acting = gesture != face::Gesture::None;
   Pose target;
   const bool query = !strcmp(name, "get_head_pose");
   const bool center = !strcmp(name, "center_head");
-  bool args_ok = false;
+  bool args_ok = acting || follow;
   if (query || center) {
     cJSON *args = cJSON_ParseWithOpts(arguments, nullptr, true);
     args_ok = cJSON_IsObject(args) && !args->child;
@@ -291,20 +323,25 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
              "10..60; center/pose take {}.");
     return ESP_ERR_INVALID_ARG;
   }
-  if (!bus_lock || xSemaphoreTake(bus_lock, 0) != pdTRUE) {
+  if (!bus_lock || xSemaphoreTake(bus_lock, follow ? 0 : pdMS_TO_TICKS(180)) != pdTRUE) {
     snprintf(out, cap, "Motor controller busy or unavailable.");
     return ESP_ERR_INVALID_STATE;
   }
   struct Unlock {
     ~Unlock() { xSemaphoreGive(bus_lock); }
   } unlock;
-  const uint32_t epoch = cancel_epoch.load();
   auto stopped = [&] {
-    return cancelled(context) || cancel_epoch.load() != epoch;
+    return cancelled(context) || cancel_epoch.load() != epoch ||
+           (acting && !face::gestures_enabled.load());
   };
   if (!ready || stopped()) {
     snprintf(out, cap, "Motor controller unavailable or request cancelled.");
     return ESP_ERR_INVALID_STATE;
+  }
+  static face::Cooldown cooldown;
+  if (acting && !cooldown.reserve(esp_timer_get_time())) {
+    snprintf(out, cap, "Expression accepted. Gesture skipped during cooldown.");
+    return ESP_OK;
   }
   Feedback yaw{}, pitch{};
   if (!measured(yaw, pitch)) {
@@ -328,16 +365,35 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
              "alignment/calibration before moving.");
     return ESP_ERR_INVALID_STATE;
   }
+  if (follow && !tracking::bounded_step(current_yaw, current_pitch, *follow,
+                                         target.yaw, target.pitch))
+    return ESP_ERR_NOT_SUPPORTED;
   int start_y = yaw.position, start_p = pitch.position;
-  int end_y = raw(target.yaw, yaw_zero), end_p = raw(target.pitch, pitch_zero);
-  if (end_y < servo_min[0] || end_y > servo_max[0] || end_p < servo_min[1] ||
-      end_p > servo_max[1]) {
-    snprintf(out, cap,
-             "Requested pose exceeds the servo's stored position limits.");
-    return ESP_ERR_INVALID_ARG;
+  face::Path path;
+  if (acting) {
+    path = face::gesture_path(gesture, {start_y, start_p}, yaw_zero, pitch_zero,
+                              servo_min, servo_max);
+    if (!path.count) {
+      snprintf(out, cap, "Expression accepted. Gesture skipped near travel limit.");
+      return ESP_OK;
+    }
+  } else {
+    path.points[path.count++] = {raw(target.yaw, yaw_zero),
+                                 raw(target.pitch, pitch_zero)};
   }
-  unsigned duration = duration_ms(end_y - start_y, end_p - start_p);
-  if (duration > 3500) {
+  unsigned total = 0;
+  face::Point previous{start_y, start_p};
+  for (unsigned i = 0; i < path.count; ++i) {
+    const auto end = path.points[i];
+    if (end.yaw < servo_min[0] || end.yaw > servo_max[0] ||
+        end.pitch < servo_min[1] || end.pitch > servo_max[1]) {
+      snprintf(out, cap, "Requested pose exceeds the servo's stored position limits.");
+      return ESP_ERR_INVALID_ARG;
+    }
+    total += duration_ms(end.yaw - previous.yaw, end.pitch - previous.pitch);
+    previous = end;
+  }
+  if (total > 3500) {
     snprintf(out, cap, "Requested move exceeds the bounded motion duration.");
     return ESP_ERR_INVALID_ARG;
   }
@@ -345,38 +401,47 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
             position(2, start_p) && !stopped() && torque(1, true) &&
             !stopped() && torque(2, true);
   const int64_t began = esp_timer_get_time();
-  unsigned cycle = 0;
-  while (ok && !stopped()) {
-    unsigned elapsed = unsigned((esp_timer_get_time() - began) / 1000);
-    ok = position(1, interpolate(start_y, end_y, elapsed, duration)) &&
-         !stopped() &&
-         position(2, interpolate(start_p, end_p, elapsed, duration));
-    if (++cycle % 5 == 0)
-      ok = ok && !stopped() && measured(yaw, pitch);
-    if (elapsed >= duration)
-      break;
-    vTaskDelay(pdMS_TO_TICKS(20));
-  }
-  unsigned settled = 0;
-  const int64_t deadline = esp_timer_get_time() + 800000;
-  while (ok && !stopped() && esp_timer_get_time() < deadline && settled < 3) {
-    uint8_t moving_y = 1, moving_p = 1;
-    ok = read(1, 66, &moving_y, 1) && !stopped() && read(2, 66, &moving_p, 1) &&
-         !stopped() && measured(yaw, pitch);
-    settled = ok && arrived(yaw.position, end_y, moving_y) &&
-                      arrived(pitch.position, end_p, moving_p)
-                  ? settled + 1
-                  : 0;
-    vTaskDelay(pdMS_TO_TICKS(20));
+  for (unsigned i = 0; ok && !stopped() && i < path.count; ++i) {
+    const int end_y = path.points[i].yaw, end_p = path.points[i].pitch;
+    const unsigned duration = duration_ms(end_y - start_y, end_p - start_p);
+    const auto segment_start = esp_timer_get_time();
+    unsigned cycle = 0;
+    while (ok && !stopped()) {
+      unsigned elapsed = unsigned((esp_timer_get_time() - segment_start) / 1000);
+      ok = position(1, interpolate(start_y, end_y, elapsed, duration)) &&
+           !stopped() &&
+           position(2, interpolate(start_p, end_p, elapsed, duration));
+      if (++cycle % 5 == 0)
+        ok = ok && !stopped() && measured(yaw, pitch);
+      if (elapsed >= duration)
+        break;
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    unsigned settled = 0;
+    const int64_t deadline = esp_timer_get_time() + 800000;
+    while (ok && !stopped() && esp_timer_get_time() < deadline && settled < 3) {
+      uint8_t moving_y = 1, moving_p = 1;
+      ok = read(1, 66, &moving_y, 1) && !stopped() && read(2, 66, &moving_p, 1) &&
+           !stopped() && measured(yaw, pitch);
+      settled = ok && arrived(yaw.position, end_y, moving_y) &&
+                        arrived(pitch.position, end_p, moving_p)
+                    ? settled + 1
+                    : 0;
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    ok = ok && settled >= 3;
+    start_y = end_y;
+    start_p = end_p;
   }
   bool was_cancelled = stopped();
-  ok = ok && settled >= 3 && !was_cancelled;
+  ok = ok && !was_cancelled;
   const bool released = release(!ok && !was_cancelled);
   ok = ok && released;
   ESP_LOGI(
       TAG,
-      "Move target=%d,%d actual=%.2f,%.2f elapsed_ms=%lld ok=%d cancelled=%d",
-      target.yaw, target.pitch, degrees(yaw.position, yaw_zero),
+      "Move gesture=%u final_raw=%d,%d actual=%.2f,%.2f elapsed_ms=%lld ok=%d cancelled=%d",
+      unsigned(gesture), path.points[path.count - 1].yaw,
+      path.points[path.count - 1].pitch, degrees(yaw.position, yaw_zero),
       degrees(pitch.position, pitch_zero),
       (esp_timer_get_time() - began) / 1000, ok, was_cancelled);
   if (!ok) {
@@ -387,9 +452,34 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
                    "shutdown requested. Check USB diagnostics before reboot.");
     return was_cancelled ? ESP_ERR_INVALID_STATE : ESP_FAIL;
   }
-  report(out, cap, yaw, pitch);
+  if (acting)
+    snprintf(out, cap, "Expression accepted. Gesture sequence completed, torque released.");
+  else
+    report(out, cap, yaw, pitch);
   return ESP_OK;
 }
+
+esp_err_t execute_tool(void *, const char *name, const char *arguments,
+                       char *out, size_t cap, bool (*cancelled)(void *),
+                       void *context) {
+#ifdef STACKCHAN_FACE
+  tracking::Pause pause;
+#endif
+  const auto result = perform(nullptr, name, arguments, out, cap, cancelled, context);
+#ifdef STACKCHAN_FACE
+  if (name && strcmp(name, "get_head_pose"))
+    tracking::yield_head();
+#endif
+  return result;
+}
+
+#ifdef STACKCHAN_FACE
+esp_err_t tracking::move(Offset step, bool (*cancelled)(void *), void *context) {
+  char result[256]{};
+  return perform(&step, "local_follow", "{}", result, sizeof(result), cancelled,
+                 context);
+}
+#endif
 
 namespace {
 struct Diagnostic {

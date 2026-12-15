@@ -120,8 +120,24 @@ void wifi_init() {
                 LIVE_WIFI_PROFILE_COUNT <= live_wifi::MAX_PROFILES);
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
-  ESP_ERROR_CHECK(esp_netif_create_default_wifi_sta() ? ESP_OK
-                                                      : ESP_ERR_NO_MEM);
+  auto *sta = esp_netif_create_default_wifi_sta();
+  ESP_ERROR_CHECK(sta ? ESP_OK : ESP_ERR_NO_MEM);
+#ifdef LIVE_STATIC_IPV4
+  static_assert(LIVE_WIFI_PROFILE_COUNT == 1,
+                "Static IPv4 requires a single Wi-Fi profile");
+  esp_netif_ip_info_t addr{};
+  esp_netif_dns_info_t dns{};
+  dns.ip.type = ESP_IPADDR_TYPE_V4;
+  ESP_ERROR_CHECK(esp_netif_str_to_ip4(LIVE_STATIC_IPV4, &addr.ip));
+  ESP_ERROR_CHECK(esp_netif_str_to_ip4(LIVE_STATIC_MASK, &addr.netmask));
+  ESP_ERROR_CHECK(esp_netif_str_to_ip4(LIVE_STATIC_GATEWAY, &addr.gw));
+  ESP_ERROR_CHECK(esp_netif_str_to_ip4(LIVE_STATIC_DNS, &dns.ip.u_addr.ip4));
+  ESP_ERROR_CHECK(esp_netif_dhcpc_stop(sta));
+  ESP_ERROR_CHECK(esp_netif_set_ip_info(sta, &addr));
+  ESP_ERROR_CHECK(esp_netif_set_dns_info(sta, ESP_NETIF_DNS_MAIN, &dns));
+  ESP_LOGI(TAG, "Static IPv4 %s gateway %s DNS %s", LIVE_STATIC_IPV4,
+           LIVE_STATIC_GATEWAY, LIVE_STATIC_DNS);
+#endif
   wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&config));
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));

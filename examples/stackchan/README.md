@@ -1,5 +1,13 @@
 # M5Stack StackChan Live Voice
 
+## 中文版 V0.3.2
+
+适用于官方 M5Stack StackChan。请先阅读[环境、备份与联网配置](V0.1.zh.md)，再查看[表情、灯光和动作](V0.2.zh.md)及[本地人脸跟随与真机测试](V0.3.zh.md)。
+
+- 轻点 Start 开始中文对话，轻点 Stop 结束。通话会使用 API 额度。
+- 长按左上角 CAM OFF 启用眼神跟随。确认底座直立、头部四周留空后，长按左下角 ACT OFF 可开启头部跟随。轻点 ACT ON 关闭动作，轻点左上角关闭追踪。
+- 已知问题包括偶发 WebRTC 断线和音频重新缓冲。请将密钥、网络凭证、固件、备份和串口日志保存在仓库外。
+
 > **Experimental project. Not officially supported by OpenAI.**
 
 This standalone ESP-IDF example targets the **commercial M5Stack StackChan

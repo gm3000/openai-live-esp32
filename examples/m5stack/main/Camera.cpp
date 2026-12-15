@@ -1,4 +1,9 @@
 #include "Board.hpp"
+#ifdef STACKCHAN_FACE
+#include "Tracking.hpp"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#endif
 #include "CameraEncoding.hpp"
 #include "bsp/m5stack_core_s3.h"
 #include "esp_heap_caps.h"
@@ -23,8 +28,24 @@ namespace board {
 namespace {
 constexpr char TAG[] = "M5Camera";
 using namespace m5_camera;
-// Capture is serialized by the SDK's photo worker. Nothing streams while idle.
+#ifdef STACKCHAN_FACE
+SemaphoreHandle_t camera_mutex() {
+  static StaticSemaphore_t storage;
+  static const auto handle = xSemaphoreCreateMutexStatic(&storage);
+  return handle;
+}
+struct Lease {
+  bool held;
+  explicit Lease(TickType_t wait)
+      : held(camera_mutex() && xSemaphoreTake(camera_mutex(), wait) == pdTRUE) {}
+  ~Lease() {
+    if (held)
+      xSemaphoreGive(camera_mutex());
+  }
+};
+#endif
 struct Camera {
+  uint8_t *frames[2]{};
   int fd = -1;
   bool initialized = false, streaming = false, powered = false;
   void close() {
@@ -45,15 +66,7 @@ struct Camera {
   }
   ~Camera() { close(); }
 };
-} // namespace
-
-esp_err_t capture_photo(void *, uint8_t *jpeg, size_t capacity,
-                        size_t *length) {
-  if (!jpeg || !length || capacity > INT_MAX)
-    return ESP_ERR_INVALID_ARG;
-  *length = 0;
-  const int64_t began = esp_timer_get_time();
-  Camera camera;
+esp_err_t open_camera(Camera &camera) {
   camera.powered =
       true; // Also switch power off after a partial initialization.
   bsp_camera_cfg_t cfg{};
@@ -81,7 +94,6 @@ esp_err_t capture_photo(void *, uint8_t *jpeg, size_t capacity,
   request.memory = V4L2_MEMORY_MMAP;
   if (ioctl(camera.fd, VIDIOC_REQBUFS, &request) || request.count != 2)
     return ESP_ERR_NO_MEM;
-  uint8_t *frames[2]{};
   for (unsigned i = 0; i < 2; ++i) {
     v4l2_buffer buffer{};
     buffer.type = request.type;
@@ -90,12 +102,70 @@ esp_err_t capture_photo(void *, uint8_t *jpeg, size_t capacity,
     if (ioctl(camera.fd, VIDIOC_QUERYBUF, &buffer) ||
         buffer.length != FRAME_BYTES)
       return ESP_FAIL;
-    frames[i] = static_cast<uint8_t *>(mmap(nullptr, buffer.length,
+    camera.frames[i] = static_cast<uint8_t *>(mmap(nullptr, buffer.length,
                                             PROT_READ | PROT_WRITE, MAP_SHARED,
                                             camera.fd, buffer.m.offset));
-    if (frames[i] == MAP_FAILED || ioctl(camera.fd, VIDIOC_QBUF, &buffer))
+    if (camera.frames[i] == MAP_FAILED || ioctl(camera.fd, VIDIOC_QBUF, &buffer))
       return ESP_FAIL;
   }
+  return ESP_OK;
+}
+} // namespace
+
+#ifdef STACKCHAN_FACE
+esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *)) {
+  Lease lease(0);
+  if (!lease.held || !running())
+    return ESP_ERR_INVALID_STATE;
+  Camera camera;
+  auto err = open_camera(camera);
+  if (err != ESP_OK)
+    return err;
+  v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+  if (ioctl(camera.fd, VIDIOC_STREAMON, &type))
+    return ESP_FAIL;
+  camera.streaming = true;
+  // Allow exposure to settle before the first detection.
+  unsigned skip = 9;
+  while (running()) {
+    v4l2_buffer buffer{};
+    buffer.type = type;
+    buffer.memory = V4L2_MEMORY_MMAP;
+    if (ioctl(camera.fd, VIDIOC_DQBUF, &buffer) || buffer.index >= 2 ||
+        buffer.bytesused != FRAME_BYTES || (buffer.flags & V4L2_BUF_FLAG_ERROR))
+      return ESP_ERR_TIMEOUT;
+    if (skip)
+      --skip;
+    else if (running()) {
+      const auto start = esp_timer_get_time();
+      consume(camera.frames[buffer.index]);
+      // Drain the queued frame. After a slow inference or head movement,
+      // wait an extra frame before sampling again.
+      skip = esp_timer_get_time() - start >= 120000 ? 2 : 1;
+    }
+    if (ioctl(camera.fd, VIDIOC_QBUF, &buffer))
+      return ESP_FAIL;
+  }
+  return ESP_OK;
+}
+#endif
+
+esp_err_t capture_photo(void *, uint8_t *jpeg, size_t capacity,
+                        size_t *length) {
+  if (!jpeg || !length || capacity > INT_MAX)
+    return ESP_ERR_INVALID_ARG;
+  *length = 0;
+#ifdef STACKCHAN_FACE
+  stackchan::tracking::Pause pause;
+  Lease lease(pdMS_TO_TICKS(1400));
+  if (!lease.held)
+    return ESP_ERR_TIMEOUT;
+#endif
+  const int64_t began = esp_timer_get_time();
+  Camera camera;
+  auto result = open_camera(camera);
+  if (result != ESP_OK)
+    return result;
   auto *raw = static_cast<uint8_t *>(heap_caps_aligned_alloc(
       16, FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!raw)
@@ -108,14 +178,14 @@ esp_err_t capture_photo(void *, uint8_t *jpeg, size_t capacity,
     for (unsigned i = 0; i < 10 && esp_timer_get_time() - began < 2000000;
          ++i) {
       v4l2_buffer buffer{};
-      buffer.type = request.type;
-      buffer.memory = request.memory;
+      buffer.type = type;
+      buffer.memory = V4L2_MEMORY_MMAP;
       if (ioctl(camera.fd, VIDIOC_DQBUF, &buffer) || buffer.index >= 2 ||
           buffer.bytesused != FRAME_BYTES ||
           (buffer.flags & V4L2_BUF_FLAG_ERROR))
         break;
       if (i == 9) {
-        memcpy(raw, frames[buffer.index], FRAME_BYTES);
+        memcpy(raw, camera.frames[buffer.index], FRAME_BYTES);
         captured = true;
         break;
       }

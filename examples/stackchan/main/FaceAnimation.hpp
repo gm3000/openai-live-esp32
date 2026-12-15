@@ -1,0 +1,84 @@
+#pragma once
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+namespace stackchan::face {
+// One writer (speaker), one reader (LVGL). No audio buffers cross tasks.
+class Envelope {
+  std::atomic<unsigned> peak{0};
+
+public:
+  void push(const int16_t *pcm, size_t n) {
+    unsigned sum = 0;
+    for (size_t i = 0; i < n; ++i) {
+      const int v = pcm[i];
+      sum += unsigned(v < 0 ? -v : v);
+    }
+    const unsigned level = n ? unsigned(sum / n) : 0;
+    unsigned seen = peak.load(std::memory_order_relaxed);
+    if (level > seen)
+      peak.store(level, std::memory_order_relaxed);
+  }
+  unsigned take() { return peak.exchange(0, std::memory_order_relaxed); }
+};
+inline Envelope speaker;
+
+enum class Mode { Idle, Connecting, Standby, Listening, Thinking, Speaking };
+
+struct Animation {
+  uint32_t blink_at = 1500, glance_at = 900, smile_until = 0;
+  uint32_t voice_until = 0, think_from = 0, think_until = 0;
+  int mouth = 0, gaze = 0, target = 0, lift = 0, openness = 100;
+  bool second = false;
+  Mode mode = Mode::Idle;
+
+  void react(uint32_t now) {
+    blink_at = now;
+    smile_until = now + 950;
+  }
+  void user_words(uint32_t now) {
+    think_from = now + 550;
+    think_until = now + 3700;
+  }
+  void tick(uint32_t now, unsigned amplitude, bool active, bool connecting,
+            bool standby, bool tool, uint32_t random) {
+    if (!active || standby) {
+      mouth = 0;
+      voice_until = think_until = 0;
+    } else {
+      const int level = amplitude <= 40 ? 0 : std::min(24, 3 + int(amplitude / 55));
+      if (level) {
+        voice_until = now + 160;
+        think_until = 0;
+      }
+      mouth = level >= mouth ? level : std::max(level, mouth * 2 / 3);
+    }
+    mode = !active ? (connecting ? Mode::Connecting : Mode::Idle)
+           : standby ? Mode::Standby
+           : now < voice_until ? Mode::Speaking
+           : tool || (now >= think_from && now < think_until) ? Mode::Thinking
+           : Mode::Listening;
+    if (now >= blink_at) {
+      const auto elapsed = now - blink_at;
+      if (elapsed < 200)
+        openness = elapsed < 90 ? 100 - int(elapsed * 100 / 90)
+                                 : int((elapsed - 90) * 100 / 110);
+      else {
+        openness = 100;
+        second = !second && (random % 7 == 0);
+        blink_at = now + (second ? 105 : 2500 + random % 3501);
+      }
+    }
+    if (now >= glance_at) {
+      target = int(random % 19) - 9;
+      glance_at = now + 1100 + random % 2300;
+    }
+    const bool thinking = mode == Mode::Thinking || mode == Mode::Connecting;
+    const int x = thinking ? 8 : active && !standby ? 0 : target;
+    gaze += std::clamp(x - gaze, -2, 2);
+    lift += std::clamp((thinking ? -8 : 0) - lift, -2, 2);
+  }
+};
+} // namespace stackchan::face

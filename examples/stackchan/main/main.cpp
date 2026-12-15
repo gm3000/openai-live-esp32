@@ -2,6 +2,7 @@
 #include "Board.hpp"
 #include "Lights.hpp"
 #include "Motion.hpp"
+#include "Tracking.hpp"
 #include "MotionPolicy.hpp"
 #include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
@@ -21,7 +22,11 @@ void command(const char *line) {
   if (stackchan::diagnostic_command(line) || stackchan::lights_command(line))
     return;
   esp_err_t result = ESP_OK;
-  if (!strcmp(line, "live start"))
+  if (!strcmp(line, "live track"))
+    stackchan::tracking::status();
+  else if (!strcmp(line, "live track off"))
+    stackchan::tracking::enable(false);
+  else if (!strcmp(line, "live start"))
     result = board::wifi_ready() ? live_esp32_start() : ESP_ERR_INVALID_STATE;
   else if (!strcmp(line, "live stop")) {
     stackchan::cancel_motion();
@@ -113,8 +118,11 @@ extern "C" void app_main() {
   config.responses_web_search = true;
   config.instructions =
       "You are a friendly voice assistant in a small StackChan desktop robot. "
-      "Speak English, briefly and conversationally. Your backend can take "
+      "Speak Mandarin Chinese, briefly and conversationally. Your backend can take "
       "front-camera snapshots and move your head with pan/tilt servos. "
+      "Delegate explicit requests for facial expressions, nodding, or shaking "
+      "your head to set_expression. For a meaningful emotional moment you may "
+      "also delegate one fitting expression. Do not delegate every turn. "
       "Delegate "
       "requests to look around, turn your head, return to center, or identify "
       "objects and text so the backend can use those tools. Wait for its "
@@ -123,6 +131,13 @@ extern "C" void app_main() {
       "Delegate current information and internet questions to web search.";
   config.responses_instructions =
       "You control a StackChan's front camera and limited head pan/tilt. "
+      "Use set_expression once for a requested expression or a meaningful "
+      "emotional reaction. Match context, not quoted text or sarcasm literally. "
+      "Use 4000 ms and intensity 0.8 by default. Gesture auto means a small "
+      "nod for Happy/Laugh, bow for Shy, glance for Curious. For explicit "
+      "yes/no gestures use nod/shake. Use none if movement is unwanted. "
+      "Never retry a skipped gesture or substitute look_at or center_head. "
+      "Avoid gestures during camera or positioning requests. "
       "Use get_head_pose for measured orientation, look_at for an absolute "
       "head pose, center_head to return forward, and capture_photo for a fresh "
       "view. To look around, make at most three small, sequential movements, "
@@ -143,6 +158,7 @@ extern "C" void app_main() {
   config.write = stackchan::write_audio;
   config.output_starvations = board::audio_starvations;
   ESP_ERROR_CHECK(live_esp32_init(&config));
+  stackchan::tracking::init();
   board::view_init("StackChan");
   board::wifi_init();
   live_esp32_preconnect(true);

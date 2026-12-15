@@ -3,3 +3,8 @@ dependencies:
   espressif/m5stack_core_s3: "4.1.0"
   lvgl/lvgl: "==9.6.0~1"
   espressif/esp_new_jpeg: "==1.0.2"
+  espressif/human_face_detect: "==0.5.3"
+  # Keep the V0.2.4 display, camera control and USB dependencies unchanged.
+  espressif/esp_lvgl_port: "==2.9.0"
+  espressif/esp_sccb_intf: "==1.0.0"
+  espressif/usb: "==1.4.1"

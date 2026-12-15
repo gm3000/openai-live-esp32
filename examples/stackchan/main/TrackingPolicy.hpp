@@ -1,0 +1,73 @@
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+
+namespace stackchan::tracking {
+struct Offset {
+  int x = 0, y = 0;
+  bool moving() const { return x || y; }
+};
+struct Target {
+  Offset eyes, step;
+  bool found = false;
+};
+
+// QVGA sensor coordinates. The screen faces the viewer: image right is
+// screen left, and positive servo yaw is the robot's left.
+struct Filter {
+  Offset smooth{}, previous{};
+  unsigned samples = 0;
+  uint32_t last = 0;
+
+  Target update(uint32_t now, int x, int y, bool single) {
+    if (!single || x < 0 || x >= 320 || y < 0 || y >= 240) {
+      samples = 0;
+      return {};
+    }
+    const Offset next{x - 160, y - 120};
+    if (!samples || now - last > 900 || std::abs(next.x - smooth.x) > 65 ||
+        std::abs(next.y - smooth.y) > 50) {
+      samples = 1;
+      smooth = next;
+    } else {
+      ++samples;
+      smooth = {(smooth.x + next.x) / 2, (smooth.y + next.y) / 2};
+    }
+    // Lead only the display by at most half a sample. Servo decisions
+    // below always use measured positions.
+    Offset look = next;
+    if (samples >= 2 && now - last <= 250) {
+      look.x += std::clamp((next.x - previous.x) / 2, -10, 10);
+      look.y += std::clamp((next.y - previous.y) / 2, -8, 8);
+    }
+    previous = next;
+    last = now;
+    if (samples < 2)
+      return {};
+    Target t;
+    t.found = true;
+    t.eyes = {std::clamp(-look.x / 6, -16, 16),
+              std::clamp(look.y / 7, -10, 10)};
+    if (samples >= 3) {
+      if (std::abs(smooth.x) >= 42 && std::abs(next.x) >= 36)
+        t.step.x = smooth.x > 0 ? -5 : 5;
+      if (std::abs(smooth.y) >= 36 && std::abs(next.y) >= 30)
+        t.step.y = smooth.y > 0 ? -4 : 4;
+    }
+    return t;
+  }
+};
+
+// A tracking step cannot pull a head outside the tracking range back in.
+// All targets are subsequently checked against the stored servo limits.
+inline bool bounded_step(double yaw, double pitch, Offset delta, int &y, int &p) {
+  if (!(yaw >= -25 && yaw <= 25 && pitch >= 10 && pitch <= 34) ||
+      delta.x < -5 || delta.x > 5 || delta.y < -4 || delta.y > 4)
+    return false;
+  const int cy = int(yaw + (yaw < 0 ? -0.5 : 0.5)), cp = int(pitch + 0.5);
+  y = std::clamp(cy + delta.x, -25, 25);
+  p = std::clamp(cp + delta.y, 10, 34);
+  return std::abs(y - cy) >= 3 || std::abs(p - cp) >= 3;
+}
+} // namespace stackchan::tracking

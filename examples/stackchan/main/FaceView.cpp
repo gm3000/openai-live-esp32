@@ -1,0 +1,408 @@
+#include "FaceView.hpp"
+#include "Tracking.hpp"
+#include "FaceAnimation.hpp"
+#include "ExpressionTool.hpp"
+#include "LiveFonts.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include <cmath>
+#include <cstring>
+
+namespace stackchan::face {
+namespace {
+constexpr unsigned white = 0xfff8ed;
+lv_obj_t *panel, *touch, *eyes[2], *cheeks[2], *mouth, *tongue, *smile;
+lv_obj_t *subtitle, *badge, *dots[3];
+Animation anim;
+Emotion emotion;
+Override model;
+lv_obj_t *gesture_text, *camera_button, *camera_text;
+bool camera_was_on;
+bool turning_off;
+lv_obj_t *arches[2], *tear, *mark, *round_lip;
+bool preview, busy, held, resting;
+uint32_t preview_start, rest_start, generation;
+Mood shown = Mood::Calm;
+bool active, connecting, standby, tool, full, visible, was_final;
+uint32_t summary_until, last_revision;
+lv_point_t down;
+uint32_t ms() { return uint32_t(esp_timer_get_time() / 1000); }
+
+void show(lv_obj_t *obj, bool on) {
+  lv_obj_set_hidden(obj, !on);
+}
+lv_obj_t *box(lv_obj_t *parent, int w, int h, unsigned color, bool opaque = true) {
+  auto *obj = lv_obj_create(parent);
+  lv_obj_remove_style_all(obj);
+  lv_obj_set_scrollable(obj, false);
+  lv_obj_set_clickable(obj, false);
+  lv_obj_set_size(obj, w, h);
+  if (opaque) {
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
+  }
+  return obj;
+}
+lv_obj_t *label(int y, const lv_font_t *font) {
+  auto *obj = lv_label_create(panel);
+  lv_label_set_text(obj, "");
+  lv_label_set_long_mode(obj, LV_LABEL_LONG_CLIP);
+  lv_obj_set_size(obj, 312, font->line_height);
+  lv_obj_set_pos(obj, 4, y);
+  lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_font(obj, font, 0);
+  return obj;
+}
+void camera_switch(lv_event_t *event) {
+  if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+    camera_was_on = tracking::enabled.load();
+    if (camera_was_on)
+      tracking::enable(false);
+  } else if (!camera_was_on && !preview) {
+    rest_start = ms();
+    tracking::enable(true);
+  }
+}
+
+void gesture_switch(lv_event_t *event) {
+  const bool pressed = lv_event_get_code(event) == LV_EVENT_PRESSED;
+  if (pressed)
+    turning_off = gestures_enabled.exchange(false);
+  if (pressed && !turning_off)
+    return;
+  if (!pressed && turning_off)
+    return;
+  const bool enable = !pressed;
+  gestures_enabled.store(enable);
+  lv_label_set_text(gesture_text, enable ? "ACT ON" : "ACT OFF");
+  lv_obj_set_style_text_color(gesture_text,
+                              lv_color_hex(enable ? 0xffbc68 : 0x94adb8), 0);
+  ESP_LOGI("Face", "gestures=%d", enable);
+}
+
+void gesture(lv_event_t *e) {
+  auto *input = lv_event_get_indev(e);
+  if (!input)
+    return;
+  if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+    held = false;
+    lv_indev_get_point(input, &down);
+    return;
+  }
+  if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) {
+    if (!busy) {
+      held = true;
+      preview = !preview;
+      if (preview)
+        tracking::enable(false);
+      preview_start = ms();
+      lv_label_set_text(badge, "");
+    }
+    return;
+  }
+  if (held)
+    return;
+  lv_point_t up;
+  lv_indev_get_point(input, &up);
+  const int dx = std::abs(up.x - down.x), dy = std::abs(up.y - down.y);
+  if (active && dx >= 42 && dx > dy) {
+    full = !full;
+    if (full)
+      tracking::enable(false);
+    ESP_LOGI("Face", "full captions=%d", full);
+  } else if (dx < 14 && dy < 14) {
+    if (preview) {
+      preview = false;
+      lv_label_set_text(badge, "");
+    } else
+      anim.react(ms());
+    rest_start = ms();
+  }
+}
+lv_obj_t *arc(int size, int width, int start, int end) {
+  auto *obj = lv_arc_create(panel);
+  lv_obj_remove_style_all(obj);
+  lv_obj_set_clickable(obj, false);
+  lv_obj_set_size(obj, size, size);
+  lv_arc_set_bg_angles(obj, start, end);
+  lv_obj_set_style_arc_width(obj, width, LV_PART_MAIN);
+  lv_obj_set_style_arc_rounded(obj, true, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(obj, lv_color_hex(white), LV_PART_MAIN);
+  lv_obj_set_style_arc_opa(obj, LV_OPA_TRANSP, LV_PART_INDICATOR);
+  return obj;
+}
+
+Mood expression(uint32_t now) {
+  if (preview) {
+    const unsigned index = (now - preview_start) / 2000;
+    if (index < mood_count)
+      return Mood(index);
+    preview = false;
+    lv_label_set_text(badge, "");
+  }
+  if (now < anim.smile_until)
+    return Mood::Happy;
+  if (active) {
+    if (model.valid(now))
+      return model.mood;
+    const Mood mood = emotion.get(now);
+    if (mood != Mood::Calm)
+      return mood;
+    if (anim.mode == Mode::Thinking)
+      return Mood::Thinking;
+  }
+  if (tracking::enabled && tracking::locked)
+    return Mood::Calm;
+  if (resting && now - rest_start >= 90000)
+    return Mood::Sleep;
+  if (resting && now - rest_start >= 45000)
+    return Mood::Sleepy;
+  return Mood::Calm;
+}
+
+void frame(lv_timer_t *) {
+  const auto energy = speaker.take();
+  const auto now = ms();
+  const auto before = anim.mode;
+  anim.tick(now, energy, active, connecting, standby, tool, esp_random());
+  const auto incoming = pending.exchange(0);
+  if (active)
+    model.accept(incoming, now);
+  else
+    model = {};
+  const Mood mood = expression(now);
+  const bool directed = active && model.valid(now) && now >= anim.smile_until;
+  const unsigned strength = directed ? model.intensity : 100;
+  lighting.store(unsigned(mood) | (preview ? preview_bit : 0) |
+                     (directed ? (strength + 1) << 9 : 0),
+                 std::memory_order_relaxed);
+  if (!visible)
+    return;
+  const bool thinking = mood == Mood::Thinking || connecting;
+  const bool joy = mood == Mood::Happy || mood == Mood::Laugh;
+  const bool shy = mood == Mood::Shy, sad = mood == Mood::Sad;
+  const bool curious = mood == Mood::Curious, confused = mood == Mood::Confused;
+  const bool asleep = mood == Mood::Sleep, sleepy = mood == Mood::Sleepy;
+  const bool surprise = mood == Mood::Surprise;
+  static unsigned last_strength = 100;
+  const bool changed = shown != mood || strength != last_strength;
+  last_strength = strength;
+  if (changed) {
+    shown = mood;
+    ESP_LOGI("Face", "expression=%s preview=%d", palette[unsigned(mood)].name, preview);
+    for (auto *cheek : cheeks) {
+      const int opacity = shy || joy ? 255 : sad || asleep ? 65 : 155;
+      lv_obj_set_style_bg_opa(cheek, opacity * (30 + strength * 7 / 10) / 100, 0);
+      lv_obj_set_width(cheek, shy ? 44 : 32);
+    }
+    lv_label_set_text(mark, confused ? "?" : surprise ? "!" : asleep ? "z Z" :
+                            sleepy ? "z" : curious ? "?" : "");
+    lv_obj_set_style_text_color(mark, lv_color_hex(asleep ? 0xbba5ff : palette[unsigned(mood)].rgb), 0);
+    lv_arc_set_bg_angles(smile, sad ? 215 : 35, sad ? 325 : 145);
+  }
+  const int bob = int(std::lround(2 * std::sin((now % 4200) * 0.001496)));
+  const bool following = tracking::enabled && tracking::locked && !preview;
+  const auto gaze = tracking::eyes();
+  static int dx = 0, dy = 0;
+  const int speed = following ? 4 : 2;
+  dx += std::clamp((following ? gaze.x : anim.gaze) - dx, -speed, speed);
+  dy += std::clamp((following ? gaze.y : anim.lift) - dy, -speed, speed);
+  const int lift = thinking ? -8 : shy || sad ? 6 : dy;
+  for (int i = 0; i < 2; ++i) {
+    const int x = (i ? 223 : 97) + dx + (shy ? -7 : 0);
+    const int y = 72 + bob + lift + (confused ? (i ? -9 : 6) : 0);
+    const int span = asleep ? 0 : sleepy ? 7 : shy ? 12 : sad ? 18 :
+                     surprise ? 47 : curious ? (i ? 43 : 22) :
+                     confused ? (i ? 16 : 32) : standby ? 27 : 37;
+    const int height = 4 + span * anim.openness / 100;
+    const int width = surprise ? 39 : asleep || sleepy ? 34 : 26;
+    const bool curved = joy && anim.openness > 36;
+    show(eyes[i], !curved);
+    show(arches[i], curved);
+    lv_obj_set_pos(arches[i], x - 21, y - 10);
+    lv_obj_set_size(eyes[i], width, height);
+    lv_obj_set_pos(eyes[i], x - width / 2, y - height / 2);
+    lv_obj_set_pos(cheeks[i], x - (shy ? 22 : 16) + (i ? 14 : -14), 103 + bob);
+  }
+  show(tear, sad);
+  if (sad)
+    lv_obj_set_pos(tear, 229 + dx, 88 + bob + (now % 1300) / 100);
+  const int gap = anim.mouth;
+  // A static open mouth must not mask pauses in the speech animation.
+  static bool spoke = false;
+  if (changed || preview)
+    spoke = false;
+  if (gap || anim.mode == Mode::Speaking)
+    spoke = true;
+  const bool round = !spoke && (surprise || curious || confused || mood == Mood::Laugh);
+  show(round_lip, round);
+  if (round) {
+    const int size = surprise ? 23 : mood == Mood::Laugh ? 29 : 12;
+    lv_obj_set_size(round_lip, mood == Mood::Laugh ? 46 : size, size);
+    lv_obj_set_pos(round_lip, mood == Mood::Laugh ? 137 : 160 - size / 2,
+                   112 + bob - size / 2);
+  }
+  show(smile, !gap && !round);
+  show(mouth, gap);
+  if (gap) {
+    lv_obj_set_size(mouth, 30 + gap / 2, 7 + gap);
+    lv_obj_set_pos(mouth, 145 - gap / 4, 106 + bob - gap / 3);
+    lv_obj_set_pos(tongue, 6 + gap / 4, gap);
+  } else {
+    lv_obj_set_pos(smile, 137, (sad ? 106 : 75) + bob);
+  }
+  for (int i = 0; i < 3; ++i) {
+    show(dots[i], thinking);
+    if (thinking)
+      lv_obj_set_pos(dots[i], 253 + 11 * i, 38 - ((now / 200) % 3 == unsigned(i) ? 5 : 0));
+  }
+  if (preview) {
+    if (changed || !*lv_label_get_text(badge)) {
+      lv_label_set_text(badge, palette[unsigned(mood)].name);
+      lv_obj_set_style_text_color(badge, lv_color_hex(0x98ddd8), 0);
+    }
+  } else if (before != anim.mode || !*lv_label_get_text(badge)) {
+    static constexpr const char *names[] = {"READY", "CONNECTING", "STANDBY",
+                                            "LISTENING", "THINKING", "SPEAKING"};
+    lv_label_set_text(badge, names[int(anim.mode)]);
+    lv_obj_set_style_text_color(badge, lv_color_hex(thinking ? 0xc2adff :
+        anim.mode == Mode::Speaking ? 0xffcb75 : 0x72e1da), 0);
+  }
+}
+} // namespace
+
+void init(lv_obj_t *screen, const lv_font_t *font) {
+  panel = box(screen, 320, 182, 0, false);
+  badge = label(6, &live_font_16);
+  subtitle = label(151, font);
+  for (auto &eye : eyes)
+    eye = box(panel, 26, 41, white);
+  for (auto &cheek : cheeks) {
+    cheek = box(panel, 32, 9, 0xff8096);
+    lv_obj_set_style_bg_opa(cheek, 155, 0);
+  }
+  for (auto &dot : dots)
+    dot = box(panel, 6, 6, 0xc2adff);
+  mouth = box(panel, 32, 16, 0xff92a3);
+  lv_obj_set_style_clip_corner(mouth, true, 0);
+  tongue = box(mouth, 18, 10, 0xffced2);
+  smile = arc(46, 5, 35, 145);
+  for (auto &eye : arches)
+    eye = arc(42, 7, 212, 328);
+  tear = box(panel, 7, 13, 0x75beff);
+  round_lip = box(panel, 20, 20, 0xff92a3);
+  mark = lv_label_create(panel);
+  lv_obj_set_style_text_font(mark, &live_font_22, 0);
+  lv_obj_set_pos(mark, 265, 27);
+  lv_label_set_text(mark, "");
+  auto *toggle = box(screen, 68, 40, 0x152027);
+  lv_obj_set_pos(toggle, 2, 193);
+  lv_obj_set_clickable(toggle, true);
+  gesture_text = lv_label_create(toggle);
+  lv_obj_set_style_text_font(gesture_text, &live_font_16, 0);
+  lv_obj_set_style_text_color(gesture_text, lv_color_hex(0x94adb8), 0);
+  lv_label_set_text(gesture_text, "ACT OFF");
+  lv_obj_center(gesture_text);
+  lv_obj_add_event_cb(toggle, gesture_switch, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(toggle, gesture_switch, LV_EVENT_LONG_PRESSED, nullptr);
+  touch = box(screen, 320, 181, 0, false);
+  lv_obj_set_clickable(touch, true);
+  lv_obj_add_event_cb(touch, gesture, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(touch, gesture, LV_EVENT_LONG_PRESSED, nullptr);
+  lv_obj_add_event_cb(touch, gesture, LV_EVENT_RELEASED, nullptr);
+  camera_button = box(screen, 83, 32, 0x152027);
+  lv_obj_set_pos(camera_button, 2, 1);
+  lv_obj_set_clickable(camera_button, true);
+  camera_text = lv_label_create(camera_button);
+  lv_obj_set_style_text_font(camera_text, &live_font_16, 0);
+  lv_label_set_text(camera_text, "CAM OFF");
+  lv_obj_center(camera_text);
+  lv_obj_add_event_cb(camera_button, camera_switch, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(camera_button, camera_switch, LV_EVENT_LONG_PRESSED, nullptr);
+  show(panel, false);
+  ESP_ERROR_CHECK(lv_timer_create(frame, 33, nullptr) ? ESP_OK : ESP_ERR_NO_MEM);
+}
+
+void observe(const live_transcript_t &snapshot) {
+  if (generation != snapshot.generation) {
+    generation = snapshot.generation;
+    emotion = {};
+  }
+  // The display may coalesce user and assistant deltas between refreshes.
+  // Apply the user's newest block first so an overlapping reply cannot win.
+  for (auto speaker_id : {LIVE_SPEAKER_USER, LIVE_SPEAKER_ASSISTANT}) {
+    for (unsigned i = snapshot.count; i > 0; --i) {
+      const auto &block = snapshot.blocks[i - 1];
+      if (block.speaker == speaker_id) {
+        emotion.observe(ms(), speaker_id == LIVE_SPEAKER_USER, block.id, block.text);
+        break;
+      }
+    }
+  }
+}
+
+void caption(const char *line, lv_color_t color) {
+  if (strcmp(line, lv_label_get_text(subtitle)))
+    lv_label_set_text(subtitle, line);
+  if (!lv_color_eq(lv_obj_get_style_text_color(subtitle, LV_PART_MAIN), color))
+    lv_obj_set_style_text_color(subtitle, color, 0);
+}
+
+bool update(const live_esp32_status_t &s, bool online, bool covered) {
+  const auto now = ms();
+  const bool final = !s.busy && s.usage.started;
+  if (final && !was_final)
+    summary_until = now + 6500;
+  was_final = final;
+  if (!s.active || !active)
+    full = false;
+  busy = s.busy;
+  if (busy && preview) {
+    preview = false;
+    lv_label_set_text(badge, "");
+  }
+  if (active && !s.active) {
+    tracking::enable(false);
+    emotion = {};
+    model = {};
+    pending.store(0);
+  }
+  const bool quiet = (!busy && online) || s.standby;
+  if (quiet && (!resting || (tracking::enabled && tracking::locked)))
+    rest_start = now;
+  resting = quiet;
+  active = s.active;
+  connecting = !online || (s.busy && !active);
+  standby = s.standby;
+  tool = s.tool_busy || s.photo_busy;
+  if (active && last_revision != s.transcript_revision && s.transcript_has_text &&
+      s.transcript_speaker == LIVE_SPEAKER_USER)
+    anim.user_words(now);
+  last_revision = s.transcript_revision;
+  if (preview)
+    caption("Tap to exit", lv_color_hex(0x94adb8));
+  else if (!active)
+    caption(online ? (final ? "" : s.status) : "Connecting Wi-Fi...", lv_color_hex(0x94adb8));
+  else if (!s.transcript_has_text)
+    caption("", lv_color_white());
+  const bool available = !covered && !(final && now < summary_until);
+  show(touch, available);
+  show(camera_button, available && !full);
+  const bool camera = tracking::enabled.load();
+  const char *hint = !tracking::available ? "NO CAM" : !camera ? "CAM OFF" :
+                     gestures_enabled ? "FOLLOW" : "EYES";
+  if (strcmp(lv_label_get_text(camera_text), hint))
+    lv_label_set_text(camera_text, hint);
+  const auto ink = lv_color_hex(!camera ? 0x94adb8 : tracking::locked ? 0x63ffb7 : 0xffbc68);
+  if (!lv_color_eq(lv_obj_get_style_text_color(camera_text, LV_PART_MAIN), ink))
+    lv_obj_set_style_text_color(camera_text, ink, 0);
+  const bool next = available && !full;
+  if (next && !visible)
+    lv_label_set_text(badge, "");
+  visible = next;
+  show(panel, visible);
+  return visible;
+}
+} // namespace stackchan::face

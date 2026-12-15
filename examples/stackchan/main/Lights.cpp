@@ -2,6 +2,9 @@
 // PY32 register protocol adapted from M5Stack StackChan-BSP (MIT).
 // See third_party/stackchan/ for notices and source provenance.
 #include "Lights.hpp"
+#ifdef STACKCHAN_FACE
+#include "Emotion.hpp"
+#endif
 #include "LightsPolicy.hpp"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -107,11 +110,30 @@ void lights_poll(bool wandering) {
     flow.clear_activity();
   }
   revision = state.transcript_revision;
-  const auto mode = lights::select_mode(enabled, demo_start >= 0, state.active,
+  uint32_t tint = 0;
+  bool preview = false;
+#ifdef STACKCHAN_FACE
+  const unsigned effect = face::lighting.load(std::memory_order_relaxed);
+  const unsigned mood = effect & 0xff;
+  preview = !state.busy && (effect & face::preview_bit);
+  const unsigned directed = effect >> 9;
+  if (demo_start < 0 && (preview || (state.active && (mood || directed))) &&
+      mood < face::mood_count) {
+    tint = face::palette[mood].rgb;
+    if (directed) {
+      const unsigned gain = 30 + (directed - 1) * 7 / 10;
+      const auto scaled = [&](unsigned shift) {
+        return (((tint >> shift) & 255) * gain / 100) << shift;
+      };
+      tint = scaled(16) | scaled(8) | scaled(0);
+    }
+  }
+#endif
+  const auto mode = lights::select_mode(enabled, demo_start >= 0 || preview, state.active,
                                         state.muted, state.busy, wandering);
   current_mode = mode;
   lights::Frame frame;
-  if (!flow.step(now, mode, frame))
+  if (!flow.step(now, mode, frame, tint))
     return;
   const auto packet = lights::encode(frame);
   if (!valid || packet != written)
