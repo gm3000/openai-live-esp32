@@ -1,8 +1,18 @@
+#include "Battery.hpp"
 #include "FaceAnimation.hpp"
 #include <cassert>
 using namespace stackchan::face;
 
 int main() {
+  using stackchan::decode_battery;
+  assert(decode_battery(0, 0x20, 90).percent == -1);
+  assert(decode_battery(0xff, 0xff, 100).percent == -1);
+  assert(decode_battery(8, 0, 101).percent == -1);
+  assert(decode_battery(8, 0x40, 0).percent == 0);
+  assert(!decode_battery(8, 0x40, 10).charging);
+  assert(!decode_battery(8, 0, 100).charging);
+  assert(decode_battery(8, 0x21, 85).charging);
+  assert(decode_battery(8, 0x20, 100).percent == 100);
   Envelope envelope;
   const int16_t loud[] = {-32768, 0, 32767, 0};
   const int16_t quiet[] = {1, -1};

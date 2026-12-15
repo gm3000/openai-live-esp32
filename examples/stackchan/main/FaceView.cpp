@@ -1,5 +1,7 @@
 #include "FaceView.hpp"
 #include "Tracking.hpp"
+#include "Battery.hpp"
+#include <cstdio>
 #include "FaceAnimation.hpp"
 #include "ExpressionTool.hpp"
 #include "LiveFonts.h"
@@ -18,7 +20,38 @@ Animation anim;
 Emotion emotion;
 Override model;
 lv_obj_t *gesture_text, *camera_button, *camera_text;
-bool camera_was_on;
+lv_obj_t *charge_text, *meter, *fill;
+bool camera_was_on, muted;
+#ifdef STACKCHAN_ZH_CAPTIONS
+constexpr bool chinese = true;
+#else
+constexpr bool chinese = false;
+#endif
+
+const char *motion_name(bool on) {
+  if (chinese)
+    return on ? "动作开" : "动作关";
+  return on ? "ACT ON" : "ACT OFF";
+}
+
+void update_battery() {
+  static Battery last{-2, false};
+  const auto b = battery();
+  if (b.percent == last.percent && b.charging == last.charging)
+    return;
+  last = b;
+  char value[16] = "--%";
+  if (b.percent >= 0)
+    snprintf(value, sizeof(value), "%s%d%%", b.charging ? "+" : "", b.percent);
+  lv_label_set_text(charge_text, value);
+  const auto ink = lv_color_hex(b.percent < 0 ? 0x82949b : b.charging ? 0x62dfad :
+                                b.percent <= 20 ? 0xff887a : 0xc2d3d9);
+  lv_obj_set_style_text_color(charge_text, ink, 0);
+  lv_obj_set_style_border_color(meter, ink, 0);
+  lv_obj_set_style_bg_color(fill, ink, 0);
+  lv_obj_set_width(fill, std::max(1, (20 * b.percent + 50) / 100));
+  lv_obj_set_hidden(fill, b.percent <= 0);
+}
 bool turning_off;
 lv_obj_t *arches[2], *tear, *mark, *round_lip;
 bool preview, busy, held, resting;
@@ -76,9 +109,6 @@ void gesture_switch(lv_event_t *event) {
     return;
   const bool enable = !pressed;
   gestures_enabled.store(enable);
-  lv_label_set_text(gesture_text, enable ? "ACT ON" : "ACT OFF");
-  lv_obj_set_style_text_color(gesture_text,
-                              lv_color_hex(enable ? 0xffbc68 : 0x94adb8), 0);
   ESP_LOGI("Face", "gestures=%d", enable);
 }
 
@@ -266,7 +296,9 @@ void frame(lv_timer_t *) {
   } else if (before != anim.mode || !*lv_label_get_text(badge)) {
     static constexpr const char *names[] = {"READY", "CONNECTING", "STANDBY",
                                             "LISTENING", "THINKING", "SPEAKING"};
-    lv_label_set_text(badge, names[int(anim.mode)]);
+    static constexpr const char *zh[] = {"就绪", "连接中", "待命", "聆听中", "思考中", "说话中"};
+    lv_label_set_text(badge, muted && active ? (chinese ? "已静音" : "MUTED") :
+                      (chinese ? zh : names)[int(anim.mode)]);
     lv_obj_set_style_text_color(badge, lv_color_hex(thinking ? 0xc2adff :
         anim.mode == Mode::Speaking ? 0xffcb75 : 0x72e1da), 0);
   }
@@ -275,7 +307,25 @@ void frame(lv_timer_t *) {
 
 void init(lv_obj_t *screen, const lv_font_t *font) {
   panel = box(screen, 320, 182, 0, false);
-  badge = label(6, &live_font_16);
+  const auto *ui = chinese ? font : &live_font_16;
+  badge = label(2, ui);
+  lv_obj_set_size(badge, 210, ui->line_height);
+  lv_obj_set_x(badge, 14);
+  lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_LEFT, 0);
+  charge_text = label(7, &live_font_16);
+  lv_obj_set_size(charge_text, 72, live_font_16.line_height);
+  lv_obj_set_x(charge_text, 202);
+  lv_obj_set_style_text_align(charge_text, LV_TEXT_ALIGN_RIGHT, 0);
+  meter = box(panel, 26, 14, 0, false);
+  lv_obj_set_pos(meter, 280, 9);
+  lv_obj_set_style_border_width(meter, 1, 0);
+  lv_obj_set_style_radius(meter, 3, 0);
+  auto *tip = box(panel, 2, 6, 0x82949b);
+  lv_obj_set_pos(tip, 307, 13);
+  fill = box(meter, 20, 8, 0xc2d3d9);
+  lv_obj_set_pos(fill, 2, 2);
+  lv_obj_set_style_radius(fill, 1, 0);
+  update_battery();
   subtitle = label(151, font);
   for (auto &eye : eyes)
     eye = box(panel, 26, 41, white);
@@ -297,13 +347,13 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   lv_obj_set_style_text_font(mark, &live_font_22, 0);
   lv_obj_set_pos(mark, 265, 27);
   lv_label_set_text(mark, "");
-  auto *toggle = box(screen, 68, 40, 0x152027);
-  lv_obj_set_pos(toggle, 2, 193);
+  auto *toggle = box(screen, 86, 44, 0, false);
+  lv_obj_set_pos(toggle, 2, 191);
   lv_obj_set_clickable(toggle, true);
   gesture_text = lv_label_create(toggle);
-  lv_obj_set_style_text_font(gesture_text, &live_font_16, 0);
-  lv_obj_set_style_text_color(gesture_text, lv_color_hex(0x94adb8), 0);
-  lv_label_set_text(gesture_text, "ACT OFF");
+  lv_obj_set_style_text_font(gesture_text, ui, 0);
+  lv_obj_set_style_text_color(gesture_text, lv_color_hex(0x82949b), 0);
+  lv_label_set_text(gesture_text, motion_name(false));
   lv_obj_center(gesture_text);
   lv_obj_add_event_cb(toggle, gesture_switch, LV_EVENT_PRESSED, nullptr);
   lv_obj_add_event_cb(toggle, gesture_switch, LV_EVENT_LONG_PRESSED, nullptr);
@@ -312,11 +362,11 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   lv_obj_add_event_cb(touch, gesture, LV_EVENT_PRESSED, nullptr);
   lv_obj_add_event_cb(touch, gesture, LV_EVENT_LONG_PRESSED, nullptr);
   lv_obj_add_event_cb(touch, gesture, LV_EVENT_RELEASED, nullptr);
-  camera_button = box(screen, 83, 32, 0x152027);
-  lv_obj_set_pos(camera_button, 2, 1);
+  camera_button = box(screen, 86, 44, 0, false);
+  lv_obj_set_pos(camera_button, 232, 191);
   lv_obj_set_clickable(camera_button, true);
   camera_text = lv_label_create(camera_button);
-  lv_obj_set_style_text_font(camera_text, &live_font_16, 0);
+  lv_obj_set_style_text_font(camera_text, ui, 0);
   lv_label_set_text(camera_text, "CAM OFF");
   lv_obj_center(camera_text);
   lv_obj_add_event_cb(camera_button, camera_switch, LV_EVENT_PRESSED, nullptr);
@@ -356,13 +406,19 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   if (final && !was_final)
     summary_until = now + 6500;
   was_final = final;
-  if (!s.active || !active)
+  // A voice request can start tracking while the transcript is open.
+  // Return to the face so the camera indicator and off control are visible.
+  if (!s.active || !active || tracking::enabled.load())
     full = false;
   busy = s.busy;
   if (busy && preview) {
     preview = false;
     lv_label_set_text(badge, "");
   }
+  if (muted != s.muted || active != s.active)
+    lv_label_set_text(badge, "");
+  muted = s.muted;
+  update_battery();
   if (active && !s.active) {
     tracking::enable(false);
     emotion = {};
@@ -382,20 +438,33 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
     anim.user_words(now);
   last_revision = s.transcript_revision;
   if (preview)
-    caption("Tap to exit", lv_color_hex(0x94adb8));
+    caption(chinese ? "轻点退出" : "Tap to exit", lv_color_hex(0x94adb8));
   else if (!active)
-    caption(online ? (final ? "" : s.status) : "Connecting Wi-Fi...", lv_color_hex(0x94adb8));
+    caption(!online ? (chinese ? "正在联网" : "Connecting Wi-Fi...") :
+            final || !strcmp(s.status, "Ready - tap Start") ? "" : s.status,
+            lv_color_hex(0x94adb8));
   else if (!s.transcript_has_text)
     caption("", lv_color_white());
   const bool available = !covered && !(final && now < summary_until);
   show(touch, available);
-  show(camera_button, available && !full);
+  show(camera_button, available && !full && !s.photo_busy);
+  const bool actions = gestures_enabled.load();
+  if (strcmp(lv_label_get_text(gesture_text), motion_name(actions))) {
+    lv_label_set_text(gesture_text, motion_name(actions));
+    lv_obj_set_style_text_color(gesture_text,
+                               lv_color_hex(actions ? 0xffbc68 : 0x82949b), 0);
+  }
   const bool camera = tracking::enabled.load();
-  const char *hint = !tracking::available ? "NO CAM" : !camera ? "CAM OFF" :
-                     gestures_enabled ? "FOLLOW" : "EYES";
+  const char *hint;
+  if (chinese)
+    hint = !tracking::available ? "不可用" : !camera ? "追踪关" :
+           actions ? "跟随" : "眼神";
+  else
+    hint = !tracking::available ? "NO CAM" : !camera ? "CAM OFF" :
+           actions ? "FOLLOW" : "EYES";
   if (strcmp(lv_label_get_text(camera_text), hint))
     lv_label_set_text(camera_text, hint);
-  const auto ink = lv_color_hex(!camera ? 0x94adb8 : tracking::locked ? 0x63ffb7 : 0xffbc68);
+  const auto ink = lv_color_hex(!camera ? 0x82949b : tracking::locked ? 0x63ffb7 : 0xffbc68);
   if (!lv_color_eq(lv_obj_get_style_text_color(camera_text, LV_PART_MAIN), ink))
     lv_obj_set_style_text_color(camera_text, ink, 0);
   const bool next = available && !full;

@@ -12,6 +12,8 @@ namespace stackchan::tracking {
 namespace {
 constexpr char TAG[] = "FaceTrack";
 Filter filter;
+AudioPacing pacing;
+std::atomic<uint32_t> skipped{0};
 std::atomic<uint32_t> hold_until{0};
 uint32_t stream_epoch, last_step, last_report;
 std::atomic<uint32_t> frames{0}, hits{0}, moves{0}, last_seen{0};
@@ -32,6 +34,12 @@ void clear() {
   gaze = 0;
 }
 void consume(uint8_t *data) {
+  live_esp32_status_t audio{};
+  live_esp32_status(&audio);
+  if (!pacing.sample(ms(), audio.active, audio.playout_rebuffers)) {
+    ++skipped;
+    return;
+  }
   // This memory belongs to the dequeued V4L2 buffer, only until we return.
   static HumanFaceDetect detector;
   dl::image::img_t img{data, 320, 240, dl::image::DL_IMAGE_PIX_TYPE_RGB565BE};
@@ -102,6 +110,7 @@ void task(void *) {
       continue;
     }
     filter = {};
+    pacing = {};
     ESP_LOGI(TAG, "Local camera starting");
     const auto err = board::track_stream(running, consume);
     clear();
@@ -144,8 +153,9 @@ Offset eyes() {
   return {int(value & 255) - 32, int(value >> 8) - 32};
 }
 void status() {
-  ESP_LOGI(TAG, "available=%d enabled=%d locked=%d frames=%u hits=%u moves=%u",
+  ESP_LOGI(TAG, "available=%d enabled=%d locked=%d frames=%u hits=%u moves=%u skipped=%u",
            int(available.load()), int(enabled.load()), int(locked.load()),
-           unsigned(frames.load()), unsigned(hits.load()), unsigned(moves.load()));
+           unsigned(frames.load()), unsigned(hits.load()), unsigned(moves.load()),
+           unsigned(skipped.load()));
 }
 } // namespace stackchan::tracking

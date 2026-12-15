@@ -21,6 +21,8 @@ inline bool arrived(int actual, int target, uint8_t moving) {
 }
 constexpr char TOOLS_JSON[] = "["
 #ifdef STACKCHAN_FACE
+R"({"type":"function","name":"set_actions","description":"Enable or disable expression gestures and head following on explicit request. Keep tracking setting.","parameters":{"type":"object","properties":{"enabled":{"type":"boolean"}},"required":["enabled"],"additionalProperties":false},"strict":true},)"
+R"({"type":"function","name":"set_tracking","description":"Enable or disable local camera face tracking on explicit request. Eyes follow, head also follows if actions enabled. No photos.","parameters":{"type":"object","properties":{"enabled":{"type":"boolean"}},"required":["enabled"],"additionalProperties":false},"strict":true},)"
 R"({"type":"function","name":"set_expression","description":"Set a temporary face and lighting. Optional small gesture only if locally enabled. Never use look_at to bypass a disabled gesture.","parameters":{"type":"object","properties":{"emotion":{"type":"string","enum":["Calm","Happy","Laugh","Curious","Thinking","Surprise","Sad","Shy","Confused","Sleepy","Sleep"]},"intensity":{"type":"number","minimum":0,"maximum":1},"duration_ms":{"type":"integer","minimum":1000,"maximum":8000},"gesture":{"type":"string","enum":["none","auto","nod","shake"]}},"required":["emotion","intensity","duration_ms","gesture"],"additionalProperties":false},"strict":true},)"
 #endif
 R"(

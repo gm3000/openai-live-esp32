@@ -30,6 +30,7 @@ def main():
         "live unmute",
         "live status",
         "live lights",
+        "live memory",
         "live track",
         "live track off",
         "live timing",

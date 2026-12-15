@@ -2,6 +2,8 @@
 #ifdef STACKCHAN_FACE
 #include "FaceView.hpp"
 #include "Tracking.hpp"
+#include "esp_heap_caps.h"
+#include <new>
 #endif
 #include "CaptionText.hpp"
 #include "LiveFonts.h"
@@ -91,8 +93,16 @@ void measured_touch_read(lv_indev_t *input, lv_indev_data_t *data) {
   touch_pressed = down;
 }
 lv_obj_t *lines[10], *dots[10], *values[live_usage_view::ROW_COUNT];
+#ifdef STACKCHAN_FACE
+struct CaptionBuffers {
+  live_caption_view::Page page;
+  live_transcript_t snapshot{};
+};
+CaptionBuffers *caption_buffers;
+#else
 live_caption_view::Page page;
 live_transcript_t snapshot{};
+#endif
 uint32_t revision = UINT32_MAX;
 void show(lv_obj_t *object, bool visible) {
   if (visible)
@@ -165,6 +175,10 @@ void movie_rendered(lv_event_t *event) {
   movie_last_render_us = now;
 }
 void render_captions() {
+#ifdef STACKCHAN_FACE
+  auto &page = caption_buffers->page;
+  auto &snapshot = caption_buffers->snapshot;
+#endif
   live_esp32_transcripts(&snapshot);
 #ifdef STACKCHAN_FACE
   stackchan::face::observe(snapshot);
@@ -237,6 +251,15 @@ void render_captions() {
 }
 } // namespace
 void view_init(const char *title) {
+#ifdef STACKCHAN_FACE
+  // Allocate once for the lifetime of the display, never in a session callback.
+  if (!caption_buffers) {
+    void *storage = heap_caps_malloc(sizeof(CaptionBuffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_ERROR_CHECK(storage ? ESP_OK : ESP_ERR_NO_MEM);
+    caption_buffers = new (storage) CaptionBuffers{};
+    ESP_LOGI("StackMemory", "caption_psram=%u", unsigned(sizeof(CaptionBuffers)));
+  }
+#endif
   bsp_display_cfg_t config{};
   config.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
   config.lvgl_port_cfg.task_priority = 3;
@@ -283,9 +306,18 @@ void view_init(const char *title) {
   control_large = false;
   lv_obj_set_style_shadow_width(button, 0, 0);
   lv_obj_set_style_border_width(button, 1, 0);
+#ifdef STACKCHAN_FACE
+  lv_obj_set_size(button, 116, 40);
+  lv_obj_set_pos(button, 102, 193);
+  lv_obj_set_ext_click_area(button, 6);
+#else
   lv_obj_set_ext_click_area(button, 10);
+#endif
   lv_obj_add_event_cb(button, press, LV_EVENT_CLICKED, nullptr);
   button_text = label(button, 0, 0, LV_SIZE_CONTENT, profile->start);
+#ifdef STACKCHAN_ZH_CAPTIONS
+  lv_obj_set_style_text_font(button_text, caption_font, 0);
+#endif
   lv_obj_center(button_text);
   session_badge = area(screen, 243, 193, 74, 40);
   lv_obj_set_clickable(session_badge, false);
@@ -297,7 +329,11 @@ void view_init(const char *title) {
   lv_obj_set_style_text_font(session_badge_text, &live_font_16, 0);
   lv_obj_align(session_badge_text, LV_ALIGN_LEFT_MID, 11, 0);
   show(session_badge, false);
+#ifdef STACKCHAN_FACE
+  photo_label = label(screen, 240, 202, 72, profile->assistant);
+#else
   photo_label = label(screen, 8, 210, 68, profile->assistant);
+#endif
   lv_obj_set_style_text_font(photo_label, &live_font_16, 0);
   text(photo_label, "Photo");
   show(photo_label, false);
@@ -411,7 +447,7 @@ void view_update() {
   show(usage, final && !movie && !face);
   show(button, controls || shown_photo || !movie);
   text(status_label, status);
-  show(session_badge, conversation_visible);
+  show(session_badge, conversation_visible && !face && !state.photo_busy);
   if (conversation_visible) {
     const uint32_t color = state.standby ? STANDBY_COLOR : profile->start;
     if (session_badge_color != color) {
@@ -441,7 +477,11 @@ void view_update() {
                          : state.busy   ? profile->assistant
                          : wifi_ready() ? profile->start
                                         : 0x82949B;
+#ifdef STACKCHAN_ZH_CAPTIONS
+  const char *control_text = state.busy ? "停止" : "开始";
+#else
   const char *control_text = state.busy ? "Stop" : "Start";
+#endif
   if (strcmp(lv_label_get_text(button_text), control_text)) {
     text(button_text, control_text);
     lv_obj_center(button_text);

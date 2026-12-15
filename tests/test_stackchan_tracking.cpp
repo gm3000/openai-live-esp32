@@ -4,6 +4,23 @@
 using namespace stackchan::tracking;
 
 int main() {
+  AudioPacing pacing;
+  assert(pacing.sample(0, true, 4));
+  assert(pacing.sample(200, true, 4));
+  assert(!pacing.sample(400, true, 5));
+  assert(!pacing.sample(699, true, 5));
+  assert(pacing.sample(700, true, 5));
+  assert(!pacing.sample(800, true, 6));
+  assert(pacing.sample(3600, true, 6));
+  assert(!pacing.sample(3799, true, 6));
+  assert(pacing.sample(3800, true, 6));
+  assert(!pacing.sample(3900, true, 7));
+  assert(pacing.sample(3901, false, 7));
+  assert(pacing.sample(UINT32_MAX - 300, true, 0));
+  assert(!pacing.sample(UINT32_MAX - 100, true, 1));
+  assert(!pacing.sample(198, true, 1));
+  assert(pacing.sample(199, true, 1));
+
   Filter f;
   assert(!f.update(0, 80, 60, true).found);
   auto target = f.update(200, 82, 62, true);

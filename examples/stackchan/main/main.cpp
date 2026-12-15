@@ -1,5 +1,6 @@
 #include "AppSupport.hpp"
 #include "Board.hpp"
+#include "Battery.hpp"
 #include "Lights.hpp"
 #include "Motion.hpp"
 #include "Tracking.hpp"
@@ -7,6 +8,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "live_voice_secrets.h"
 #include "nvs_flash.h"
@@ -18,11 +20,23 @@
 
 namespace {
 constexpr const char *TAG = "StackChanLive";
+void memory_report() {
+  multi_heap_info_t ram{}, dma{};
+  heap_caps_get_info(&ram, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  heap_caps_get_info(&dma, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  ESP_LOGI("StackMemory",
+           "internal=%u min=%u largest=%u dma_largest=%u psram=%u",
+           unsigned(ram.total_free_bytes), unsigned(ram.minimum_free_bytes),
+           unsigned(ram.largest_free_block), unsigned(dma.largest_free_block),
+           unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+}
 void command(const char *line) {
   if (stackchan::diagnostic_command(line) || stackchan::lights_command(line))
     return;
   esp_err_t result = ESP_OK;
-  if (!strcmp(line, "live track"))
+  if (!strcmp(line, "live memory"))
+    memory_report();
+  else if (!strcmp(line, "live track"))
     stackchan::tracking::status();
   else if (!strcmp(line, "live track off"))
     stackchan::tracking::enable(false);
@@ -112,6 +126,8 @@ extern "C" void app_main() {
   config.api_key = LIVE_API_KEY;
   config.model = LIVE_MODEL;
   config.wake_on_speech = true;
+  // Use the SDK's existing PCM reserve for bursty audio arrivals.
+  config.playout_buffer_ms = 240;
   config.idle_timeout_s = 30;
   config.responses_model = LIVE_RESPONSES_MODEL;
   config.responses_service_tier = "priority";
@@ -120,6 +136,9 @@ extern "C" void app_main() {
       "You are a friendly voice assistant in a small StackChan desktop robot. "
       "Speak Mandarin Chinese, briefly and conversationally. Your backend can take "
       "front-camera snapshots and move your head with pan/tilt servos. "
+      "Delegate explicit requests to turn actions or face tracking on or off "
+      "to set_actions or set_tracking. For head following enable both. "
+      "Wait for tool results before confirming changes. "
       "Delegate explicit requests for facial expressions, nodding, or shaking "
       "your head to set_expression. For a meaningful emotional moment you may "
       "also delegate one fitting expression. Do not delegate every turn. "
@@ -131,6 +150,11 @@ extern "C" void app_main() {
       "Delegate current information and internet questions to web search.";
   config.responses_instructions =
       "You control a StackChan's front camera and limited head pan/tilt. "
+      "Only on explicit user requests set actions or camera tracking with "
+      "set_actions or set_tracking using boolean enabled. For eyes only turn "
+      "actions off before enabling tracking. For head following enable both. "
+      "Change only requested settings. Never take photos or issue pose commands "
+      "for switch requests. Enabled tracking does not imply a face is locked. "
       "Use set_expression once for a requested expression or a meaningful "
       "emotional reaction. Match context, not quoted text or sarcasm literally. "
       "Use 4000 ms and intensity 0.8 by default. Gesture auto means a small "
@@ -169,6 +193,7 @@ extern "C" void app_main() {
   char line[96];
   size_t used = 0;
   bool discard = false;
+  int64_t next_report = 0;
   for (;;) {
     char input[64];
     int n = usb_serial_jtag_read_bytes(input, sizeof(input), pdMS_TO_TICKS(50));
@@ -189,6 +214,12 @@ extern "C" void app_main() {
         discard = true;
       }
     }
+    const auto now_us = esp_timer_get_time();
+    if (now_us >= next_report) {
+      memory_report();
+      next_report = now_us + 5000000;
+    }
+    stackchan::battery_poll();
     board::view_update();
     stackchan::lights_poll();
   }

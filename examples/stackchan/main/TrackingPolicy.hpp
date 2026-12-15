@@ -4,6 +4,31 @@
 #include <cstdlib>
 
 namespace stackchan::tracking {
+// Throttle inference only, leaving capture, cancellation and pose limits intact.
+struct AudioPacing {
+  uint32_t previous = 0, pressure_at = 0, started_at = 0;
+  bool initialized = false, limited = false;
+
+  bool sample(uint32_t now, bool active, uint32_t rebuffers) {
+    if (!active) {
+      *this = {};
+      return true;
+    }
+    if (initialized && rebuffers > previous) {
+      pressure_at = now;
+      limited = true;
+    }
+    previous = rebuffers;
+    if (limited && now - pressure_at >= 3000)
+      limited = false;
+    if (initialized && limited && now - started_at < 500)
+      return false;
+    initialized = true;
+    started_at = now;
+    return true;
+  }
+};
+
 struct Offset {
   int x = 0, y = 0;
   bool moving() const { return x || y; }

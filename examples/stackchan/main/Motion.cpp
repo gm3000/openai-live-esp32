@@ -25,7 +25,7 @@ constexpr char TAG[] = "StackMotion";
 constexpr uart_port_t UART = UART_NUM_1;
 i2c_master_dev_handle_t expander = nullptr;
 SemaphoreHandle_t bus_lock = nullptr;
-bool ready = false;
+std::atomic<bool> ready{false};
 int yaw_zero = YAW_ZERO, pitch_zero = PITCH_ZERO;
 int servo_min[2]{}, servo_max[2]{1000, 1000};
 std::atomic<uint32_t> cancel_epoch{0};
@@ -463,6 +463,39 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
                        char *out, size_t cap, bool (*cancelled)(void *),
                        void *context) {
 #ifdef STACKCHAN_FACE
+  // These controls must not wait for the motor bus or issue a pose command.
+  const auto control = face::control_request(name);
+  if (control != face::Control::Neither) {
+    if (!out || cap < 128 || !cancelled)
+      return ESP_ERR_INVALID_ARG;
+    bool enabled = false;
+    if (!face::parse_enabled(arguments, enabled)) {
+      snprintf(out, cap, "Expected only a boolean enabled field.");
+      return ESP_ERR_INVALID_ARG;
+    }
+    if (cancelled(context)) {
+      snprintf(out, cap, "Request cancelled.");
+      return ESP_ERR_INVALID_STATE;
+    }
+    if (control == face::Control::Actions) {
+      if (enabled && !ready.load()) {
+        snprintf(out, cap, "Motor controller unavailable.");
+        return ESP_ERR_INVALID_STATE;
+      }
+      face::gestures_enabled.store(enabled);
+    } else {
+      if (enabled && !tracking::available.load()) {
+        snprintf(out, cap, "Tracking unavailable.");
+        return ESP_ERR_INVALID_STATE;
+      }
+      tracking::enable(enabled);
+    }
+    snprintf(out, cap, "{\"actions_enabled\":%s,\"tracking_enabled\":%s}",
+             face::gestures_enabled.load() ? "true" : "false",
+             tracking::enabled.load() ? "true" : "false");
+    ESP_LOGI(TAG, "Control %s %s", name, out);
+    return ESP_OK;
+  }
   tracking::Pause pause;
 #endif
   const auto result = perform(nullptr, name, arguments, out, cap, cancelled, context);

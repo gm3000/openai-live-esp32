@@ -10,6 +10,25 @@ int main() {
   assert(!pending.load());
   std::string wire;
   assert(live_tools::configure(TOOLS_JSON, true, wire));
+  assert(live_tools::declared(wire, "set_actions"));
+  assert(live_tools::declared(wire, "set_tracking"));
+  assert(!live_tools::declared(wire, "enable_tracking"));
+  assert(!live_tools::declared(wire, "enable_actions"));
+  assert(wire.size() < 4096);
+  assert(control_request("set_actions") == Control::Actions);
+  assert(control_request("set_tracking") == Control::Tracking);
+  assert(control_request("disable_tracking") == Control::Neither);
+  assert(control_request(nullptr) == Control::Neither);
+  bool on = false;
+  assert(parse_enabled(R"({"enabled":true})", on) && on);
+  assert(parse_enabled(R"({"enabled":true})", on) && on);
+  assert(parse_enabled(R"({ "enabled" : false })", on) && !on);
+  assert(!parse_enabled(nullptr, on));
+  for (auto bad : {"", "null", "[]", "{}", "{}{}", "{", R"({"enabled":1})",
+                   R"({"enabled":"true"})", R"({"enabled":null})",
+                   R"({"Enabled":true})", R"({"enabled":true,"enabled":false})",
+                   R"({"enabled":true,"other":0})", R"({"enabled\u0000":true})"})
+    assert(!parse_enabled(bad, on) && !on);
   assert(live_tools::declared(wire, "set_expression"));
   assert(live_tools::declared(wire, "capture_photo"));
   assert(live_tools::declared(wire, "look_at"));
@@ -23,6 +42,7 @@ int main() {
   assert(live_session_create(&cfg, &session) == LIVE_OK);
   char offer[LIVE_MAX_JSON_BYTES];
   assert(live_session_offer(session, "v=0\r\n", offer, sizeof(offer)) == LIVE_OK);
+  assert(strstr(offer, "set_actions") && strstr(offer, "set_tracking"));
   assert(strstr(offer, "set_expression") && strstr(offer, "web_search"));
   assert(live_session_destroy(session) == LIVE_OK);
   Expression e;

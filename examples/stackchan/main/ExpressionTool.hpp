@@ -65,6 +65,28 @@ inline bool parse_expression(const char *json, Expression &out) {
 // Single-producer mailbox. Keep LVGL calls on the display task.
 inline std::atomic<unsigned> pending{0};
 inline std::atomic<bool> gestures_enabled{false};
+enum class Control { Neither, Actions, Tracking };
+inline Control control_request(const char *name) {
+  if (name && !strcmp(name, "set_actions"))
+    return Control::Actions;
+  if (name && !strcmp(name, "set_tracking"))
+    return Control::Tracking;
+  return Control::Neither;
+}
+
+inline bool parse_enabled(const char *json, bool &enabled) {
+  if (!json || strlen(json) > 512 || strstr(json, "\\u0000"))
+    return false;
+  cJSON *args = cJSON_ParseWithOpts(json, nullptr, true);
+  const auto *value = cJSON_GetObjectItemCaseSensitive(args, "enabled");
+  const bool valid = cJSON_IsObject(args) && cJSON_GetArraySize(args) == 1 &&
+                     cJSON_IsBool(value);
+  if (valid)
+    enabled = cJSON_IsTrue(value);
+  cJSON_Delete(args);
+  return valid;
+}
+
 inline unsigned pack(const Expression &e) {
   return (e.duration << 16) | (e.intensity << 8) | unsigned(e.mood);
 }
