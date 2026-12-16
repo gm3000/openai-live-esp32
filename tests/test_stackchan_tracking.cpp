@@ -4,11 +4,50 @@
 using namespace stackchan::tracking;
 
 int main() {
-  assert(can_start(2097152, 20480, 4096));
-  assert(can_start(7184872, 38703, 7936));
-  assert(!can_start(7184872, 38703, 3456));
-  assert(!can_start(7184872, 19000, 16384));
-  assert(!can_start(2097151, 38703, 16384));
+  Memory ram{2 * 1024 * 1024, 40 * 1024, 6144};
+  assert(ram.can_load(524288));
+  assert(!ram.can_load(524287));
+  ram.dma_block = 6143;
+  assert(!ram.can_load(524288));
+  ram = {7184872, 38703, 7936};
+  assert(!ram.can_load(524288) && ram.can_stream());
+  ram = {2097152, 28672, 4096};
+  assert(ram.can_stream());
+  --ram.psram;
+  assert(!ram.can_stream() && !ram.can_load(524288));
+  ram = {7184872, 28671, 4096};
+  assert(!ram.can_stream());
+  ram = {7184872, 38703, 4095};
+  assert(!ram.can_stream());
+  ram = {7184872, 12288, 2048};
+  assert(!ram.critical());
+  --ram.internal;
+  assert(ram.critical());
+  ram = {7184872, 38703, 2047};
+  assert(ram.critical());
+
+  struct Detector {
+    int &released;
+    explicit Detector(int &count) : released(count) {}
+    ~Detector() { ++released; }
+  };
+  int releases = 0;
+  ModelCache<Detector> cache;
+  assert(!cache.model && !cache.expire(0, false));
+  cache.model.emplace(releases);
+  assert(!cache.expire(0, false));
+  assert(!cache.expire(29999, false));
+  assert(!cache.expire(29999, true));
+  assert(!cache.expire(60000, true) && releases == 0);
+  assert(!cache.expire(60001, false));
+  assert(!cache.expire(90000, false));
+  assert(cache.expire(90001, false) && !cache.model && releases == 1);
+  assert(!cache.expire(130000, false) && releases == 1);
+  cache.model.emplace(releases);
+  assert(!cache.expire(UINT32_MAX - 999, false));
+  assert(!cache.expire(28999, false));
+  assert(cache.expire(29000, false) && releases == 2);
+
   AudioPacing pacing;
   assert(pacing.sample(0, true, 4));
   assert(pacing.sample(200, true, 4));

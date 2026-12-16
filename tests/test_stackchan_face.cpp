@@ -4,6 +4,14 @@
 using namespace stackchan::face;
 
 int main() {
+  assert(show_live_icon(true, true, true, false));
+  assert(!show_live_icon(false, false, false, false));
+  assert(!show_live_icon(false, true, true, false));
+  assert(!show_live_icon(true, false, false, false));
+  assert(!show_live_icon(true, true, false, false));
+  assert(!show_live_icon(true, false, true, false));
+  assert(!show_live_icon(true, true, true, true));
+  assert(!show_live_icon(false, false, false, true));
   assert(wifi_levels(-127) == 0 && wifi_levels(-70) == 1);
   assert(wifi_levels(-69) == 2 && wifi_levels(-60) == 2 && wifi_levels(-59) == 3);
   assert(battery_pixels(-1) == 0 && battery_pixels(0) == 0);
@@ -53,6 +61,20 @@ int main() {
   envelope.push(quiet, 2);
   assert(envelope.take() == 16383);
   assert(envelope.take() == 0);
+  assert(live_pulse(0).diameter == 26 && live_pulse(0).brightness == 255);
+  assert(live_pulse(1000).diameter == 22 && live_pulse(1000).brightness == 155);
+  assert(live_pulse(2000).diameter == 18 && live_pulse(2000).brightness == 55);
+  for (unsigned ms = 0; ms < 4000; ++ms) {
+    const auto p = live_pulse(ms), next = live_pulse(ms + 1), repeat = live_pulse(ms + 4000);
+    assert(p.x() * 2 + p.diameter == 320 && p.y() * 2 + p.diameter == 32);
+    assert(p.x() + p.diameter <= 174 && p.y() + p.diameter <= 29);
+    assert(p.diameter == repeat.diameter && p.brightness == repeat.brightness);
+    if (ms < 2000) {
+      assert(p.diameter >= next.diameter && p.brightness >= next.brightness);
+    } else {
+      assert(p.diameter <= next.diameter && p.brightness <= next.brightness);
+    }
+  }
   Animation a;
   a.tick(0, 900, false, true, false, false, 1);
   assert(a.mode == Mode::Connecting && !a.mouth);

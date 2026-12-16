@@ -33,18 +33,33 @@ void clear() {
   locked = false;
   gaze = 0;
 }
+ModelCache<HumanFaceDetect> cache;
+bool pressure;
+Memory memory() {
+  return {heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+          heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+          heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)};
+}
+void report_memory(const char *phase, Memory m) {
+  ESP_LOGI(TAG, "%s internal=%u dma_largest=%u psram=%u", phase,
+           unsigned(m.internal), unsigned(m.dma_block), unsigned(m.psram));
+}
+bool stream_running() { return !pressure && running(); }
 void consume(uint8_t *data) {
   live_esp32_status_t audio{};
   live_esp32_status(&audio);
+  if (audio.active && memory().critical()) {
+    pressure = true;
+    return;
+  }
   if (!pacing.sample(ms(), audio.active, audio.playout_rebuffers)) {
     ++skipped;
     return;
   }
   // This memory belongs to the dequeued V4L2 buffer, only until we return.
-  static HumanFaceDetect detector;
   dl::image::img_t img{data, 320, 240, dl::image::DL_IMAGE_PIX_TYPE_RGB565BE};
   const uint32_t began = ms();
-  const auto &faces = detector.run(img);
+  const auto &faces = cache.model->run(img);
   const auto now = ms();
   if (!running())
     return;
@@ -97,22 +112,37 @@ void consume(uint8_t *data) {
 }
 
 void task(void *) {
+  available = true;
+  status();
   unsigned failures = 0, waits = 0;
   uint32_t previous_epoch = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(150));
     stream_epoch = epoch.load();
+    if (cache.expire(ms(), enabled.load()))
+      report_memory("Model released", memory());
     if (!running())
       continue;
     if (previous_epoch != stream_epoch) {
       waits = failures = 0;
       previous_epoch = stream_epoch;
     }
-    const auto internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    const auto dma = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    if (!can_start(heap_caps_get_free_size(MALLOC_CAP_SPIRAM), internal, dma)) {
+    auto ram = memory();
+    if (!cache.model && ram.can_load(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM))) {
       waiting = true;
-      ESP_LOGW(TAG, "Camera waiting internal=%u dma=%u", unsigned(internal), unsigned(dma));
+      report_memory("Loading model", ram);
+      // Finish both detection stages before allocating camera DMA buffers.
+      cache.model.emplace(
+          static_cast<HumanFaceDetect::model_type_t>(CONFIG_DEFAULT_HUMAN_FACE_DETECT_MODEL),
+          false);
+      ram = memory();
+      report_memory("Model loaded", ram);
+      if (!running())
+        continue;
+    }
+    if (!cache.model || !ram.can_stream()) {
+      waiting = true;
+      report_memory(cache.model ? "Camera waiting" : "Model waiting", ram);
       if (++waits >= 10 && running()) {
         enable(false);
         failed = true;
@@ -125,16 +155,19 @@ void task(void *) {
     filter = {};
     pacing = {};
     ESP_LOGI(TAG, "Local camera starting");
-    const auto err = board::track_stream(running, consume);
+    pressure = false;
+    const auto err = board::track_stream(stream_running, consume);
     clear();
     ESP_LOGI(TAG, "Local camera released: %s", esp_err_to_name(err));
-    if (!running() || err == ESP_OK) {
+    if (pressure)
+      report_memory("Camera paused for audio", memory());
+    if (!running() || (err == ESP_OK && !pressure)) {
       failures = 0;
       continue;
     }
     waiting = true;
     if (++failures >= 3) {
-      ESP_LOGW(TAG, "Repeated capture failure, disabling tracking");
+      ESP_LOGW(TAG, "Repeated capture failure or memory pressure, disabling tracking");
       enable(false);
       failed = true;
       failures = 0;
@@ -146,10 +179,10 @@ void task(void *) {
 
 void init() {
   TaskHandle_t handle;
-  available = xTaskCreatePinnedToCoreWithCaps(
+  if (xTaskCreatePinnedToCoreWithCaps(
       task, "face_track", 24 * 1024, nullptr, 1, &handle, 1,
-      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
-  status();
+      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+    ESP_LOGE(TAG, "Tracking task unavailable");
 }
 void yield_head() {
   // Let an explicit command keep its pose while visual gaze remains active.

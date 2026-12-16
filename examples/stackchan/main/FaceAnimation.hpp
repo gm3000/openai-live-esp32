@@ -11,6 +11,26 @@ constexpr int wifi_levels(int rssi) {
 constexpr int battery_pixels(int percent) {
   return percent <= 0 ? 0 : std::clamp((20 * percent + 50) / 100, 1, 20);
 }
+constexpr bool show_live_icon(bool network_session, bool peer, bool active, bool lost) {
+  return network_session && peer && active && !lost;
+}
+
+struct LivePulse {
+  int diameter;
+  uint8_t brightness;
+  constexpr int x() const { return (320 - diameter) / 2; }
+  constexpr int y() const { return 16 - diameter / 2; }
+};
+
+// Two seconds to contract and dim, two seconds to expand and brighten.
+constexpr LivePulse live_pulse(uint32_t elapsed_ms) {
+  const unsigned phase = elapsed_ms % 4000;
+  const unsigned t = std::min(phase, 4000u - phase) / 10;
+  const unsigned smooth = t * t * (600 - 2 * t); // 0..200^3
+  return {26 - 2 * int((4 * smooth + 4000000) / 8000000),
+          uint8_t(255 - (200 * smooth + 4000000) / 8000000)};
+}
+
 struct Drawer {
   uint32_t last = 0;
   bool open = false, details = false;

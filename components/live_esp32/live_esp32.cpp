@@ -506,10 +506,17 @@ void on_state(PeerConnectionState state, void *) {
   if (state == PEER_CONNECTION_CONNECTED) {
     mark_startup(LIVE_STARTUP_DTLS_CONNECTED);
     connected = true;
+    portENTER_CRITICAL(&status_lock);
+    status.webrtc_connected = status.network_required;
+    portEXIT_CRITICAL(&status_lock);
   }
   if (state == PEER_CONNECTION_FAILED ||
       state == PEER_CONNECTION_DISCONNECTED) {
     connected = false;
+    portENTER_CRITICAL(&status_lock);
+    status.webrtc_connected = false;
+    status.webrtc_lost = status.network_required;
+    portEXIT_CRITICAL(&status_lock);
     error("WebRTC disconnected");
   }
 }
@@ -1243,6 +1250,9 @@ void run_session() {
     }
   }
 cleanup:
+  portENTER_CRITICAL(&status_lock);
+  status.webrtc_connected = false;
+  portEXIT_CRITICAL(&status_lock);
   if (photo_batch)
     photo_batch->clear();
   ++tool_epoch;

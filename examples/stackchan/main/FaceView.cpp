@@ -16,7 +16,9 @@ namespace stackchan::face {
 namespace {
 constexpr unsigned white = 0xfff8ed;
 lv_obj_t *panel, *touch, *eyes[2], *cheeks[2], *mouth, *tongue, *smile;
-lv_obj_t *subtitle, *badge, *dots[3];
+lv_obj_t *subtitle, *badge, *live_ring, *live_inset, *dots[3];
+uint32_t live_since;
+bool live_visible;
 Animation anim;
 Emotion emotion;
 Override model;
@@ -165,7 +167,7 @@ void gesture(lv_event_t *e) {
       tracking::enable(false);
     ESP_LOGI("Face", "full captions=%d", full);
   } else if (dx < 14 && dy < 14) {
-    if (!full && busy && up.y < 34 && up.x < 98) {
+    if (!full && busy && up.y < 34 && up.x < 90) {
       tracking::enable(false);
       live_esp32_stop();
       return;
@@ -219,6 +221,20 @@ Mood expression(uint32_t now) {
   return Mood::Calm;
 }
 
+void draw_live_pulse(uint32_t elapsed) {
+  const auto pulse = live_pulse(elapsed);
+  static LivePulse last{};
+  if (pulse.diameter != last.diameter) {
+    lv_obj_set_pos(live_ring, pulse.x(), pulse.y());
+    lv_obj_set_size(live_ring, pulse.diameter, pulse.diameter);
+    lv_obj_set_size(live_inset, pulse.diameter - 6, pulse.diameter - 6);
+  }
+  if (pulse.brightness != last.brightness)
+    lv_obj_set_style_bg_color(live_ring, lv_color_mix(lv_color_hex(0x63ffb7),
+                              lv_color_black(), pulse.brightness), 0);
+  last = pulse;
+}
+
 void frame(lv_timer_t *) {
   const auto energy = speaker.take();
   const auto now = ms();
@@ -237,6 +253,8 @@ void frame(lv_timer_t *) {
                  std::memory_order_relaxed);
   if (!visible)
     return;
+  if (live_visible)
+    draw_live_pulse(now - live_since);
   drawer.tick(now, lv_obj_has_state(touch, LV_STATE_PRESSED));
   const bool thinking = mood == Mood::Thinking || connecting;
   const bool joy = mood == Mood::Happy || mood == Mood::Laugh;
@@ -342,7 +360,7 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   const auto *ui = chinese ? font : &live_font_16;
   badge = label(2, ui);
   lv_obj_set_size(badge, 100, ui->line_height);
-  lv_obj_set_x(badge, 14);
+  lv_obj_set_x(badge, 9);
   lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_LEFT, 0);
   auto icon = [](int x, int w, const char *symbol) {
     auto *obj = label(6, &lv_font_montserrat_18);
@@ -351,7 +369,12 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
     lv_label_set_text(obj, symbol);
     return obj;
   };
-  mode_icon = icon(155, 60, "");
+  live_ring = box(panel, 26, 26, 0x63ffb7);
+  live_inset = box(live_ring, 20, 20, 0x000000);
+  lv_obj_center(live_inset);
+  lv_obj_center(box(live_inset, 8, 8, 0x63ffb7));
+  show(live_ring, false);
+  mode_icon = icon(174, 48, "");
   wifi_state = icon(221, 34, "");
   for (int i = 0; i < 3; ++i) {
     const int radius = 6 + i * 5;
@@ -460,13 +483,24 @@ void caption(const char *line, lv_color_t color) {
 
 bool update(const live_esp32_status_t &s, bool online, bool covered) {
   const auto now = ms();
+  const bool live = show_live_icon(s.network_required, s.webrtc_connected,
+                                   s.active, s.webrtc_lost);
+  if (live_visible != live) {
+    live_visible = live;
+    if (live) {
+      live_since = now;
+      draw_live_pulse(0);
+    }
+    show(live_ring, live);
+    ESP_LOGI("Face", "Live ring=%d peer=%d active=%d", live, s.webrtc_connected, s.active);
+  }
   const bool final = !s.busy && s.usage.started;
   if (final && !was_final) {
     ended_at = now;
     ended_notice = true;
     drawer.reveal(now);
     ESP_LOGI("Face", "Session finished online=%d webrtc_lost=%d", online,
-             !!strstr(s.status, "WebRTC disconnected"));
+             s.webrtc_lost);
   }
   if (!final || now - ended_at > 6000)
     ended_notice = false;
@@ -503,7 +537,7 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
     anim.user_words(now);
   last_revision = s.transcript_revision;
   if (ended_notice && online)
-    caption(strstr(s.status, "WebRTC disconnected") ?
+    caption(s.webrtc_lost ?
             (chinese ? "通话断开，点开始重连" : "Disconnected") :
             (chinese ? "通话已结束" : "Session ended"), lv_color_hex(0x94adb8));
   else if (preview)

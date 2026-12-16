@@ -123,6 +123,9 @@ typedef struct {
   live_speaker_t transcript_speaker;
   /* True while an active session is waiting for speech. */
   bool standby;
+  /* Peer transport state, independent of HTTPS preconnect and session.started.
+   * A peer failure remains visible after cleanup until the next start. */
+  bool webrtc_connected, webrtc_lost;
 } live_esp32_status_t;
 /* Initialize once. start/stop/mute are nonblocking and safe on the GUI task. */
 esp_err_t live_esp32_init(const live_esp32_config_t *config);

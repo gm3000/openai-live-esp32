@@ -3,13 +3,42 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdlib>
+#include <optional>
 
 namespace stackchan::tracking {
-// Gate new camera allocations, not running streams. The driver checks
-// actual allocation success. A fragmented heap may have plenty of total RAM.
-inline bool can_start(size_t psram, size_t internal, size_t dma_block) {
-  return psram >= 2 * 1024 * 1024 && internal >= 20 * 1024 && dma_block >= 4096;
-}
+// Cold loading and camera startup have separate peaks. Re-sample after
+// constructing the model. These are admission checks, not memory reservations.
+struct Memory {
+  size_t psram, internal, dma_block;
+  bool can_load(size_t largest_psram) const {
+    return psram >= 2 * 1024 * 1024 && largest_psram >= 512 * 1024 &&
+           internal >= 40 * 1024 && dma_block >= 6 * 1024;
+  }
+  bool can_stream() const {
+    return psram >= 2 * 1024 * 1024 && internal >= 28 * 1024 && dma_block >= 4096;
+  }
+  bool critical() const { return internal < 12 * 1024 || dma_block < 2048; }
+};
+
+// Only the tracking task owns the model. A temporary pause for a tool or
+// session change is not a user request to turn off tracking.
+template <class Detector> struct ModelCache {
+  std::optional<Detector> model;
+  std::optional<uint32_t> off_since;
+  bool expire(uint32_t now, bool enabled) {
+    if (enabled || !model) {
+      off_since.reset();
+      return false;
+    }
+    if (!off_since)
+      off_since = now;
+    if (now - *off_since < 30000)
+      return false;
+    model.reset();
+    off_since.reset();
+    return true;
+  }
+};
 
 // Throttle inference only, leaving capture, cancellation and pose limits intact.
 struct AudioPacing {
