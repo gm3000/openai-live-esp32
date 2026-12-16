@@ -18,7 +18,7 @@ constexpr bool show_live_icon(bool network_session, bool peer, bool active, bool
 struct LivePulse {
   int diameter;
   uint8_t brightness;
-  constexpr int x() const { return (320 - diameter) / 2; }
+  constexpr int x() const { return 22 - diameter / 2; }
   constexpr int y() const { return 16 - diameter / 2; }
 };
 
@@ -75,6 +75,34 @@ public:
 inline Envelope speaker;
 
 enum class Mode { Idle, Connecting, Standby, Listening, Thinking, Speaking };
+
+enum class AgentIcon { Ready, Connecting, Live, Listening, Thinking, Speaking, Muted, Lost };
+enum class EyeIcon { Closed, Searching, Locked };
+
+constexpr EyeIcon eye_icon(bool enabled, bool locked) {
+  return !enabled ? EyeIcon::Closed : locked ? EyeIcon::Locked : EyeIcon::Searching;
+}
+
+constexpr AgentIcon agent_icon(bool live, bool starting, bool lost, bool muted,
+                               Mode mode, uint32_t elapsed) {
+  if (lost)
+    return AgentIcon::Lost;
+  if (!live)
+    return starting ? AgentIcon::Connecting : AgentIcon::Ready;
+  if (muted)
+    return AgentIcon::Muted;
+  if (mode == Mode::Speaking)
+    return AgentIcon::Speaking;
+  if (mode == Mode::Thinking)
+    return AgentIcon::Thinking;
+  if (mode == Mode::Standby || elapsed < 4000)
+    return AgentIcon::Live;
+  return AgentIcon::Listening;
+}
+
+constexpr bool in_stop_target(int x, int y) {
+  return x >= 0 && x < 40 && y >= 0 && y < 34;
+}
 
 struct Animation {
   uint32_t blink_at = 1500, glance_at = 900, smile_until = 0;

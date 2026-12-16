@@ -12,6 +12,21 @@ int main() {
   assert(!show_live_icon(true, false, true, false));
   assert(!show_live_icon(true, true, true, true));
   assert(!show_live_icon(false, false, false, true));
+  assert(in_stop_target(22, 16) && in_stop_target(39, 33));
+  assert(!in_stop_target(40, 16) && !in_stop_target(56, 16));
+  assert(!in_stop_target(22, 34));
+  assert(eye_icon(false, true) == EyeIcon::Closed);
+  assert(eye_icon(true, false) == EyeIcon::Searching);
+  assert(eye_icon(true, true) == EyeIcon::Locked);
+  assert(agent_icon(false, false, false, false, Mode::Idle, 0) == AgentIcon::Ready);
+  assert(agent_icon(false, true, false, false, Mode::Connecting, 0) == AgentIcon::Connecting);
+  assert(agent_icon(true, false, false, false, Mode::Listening, 3999) == AgentIcon::Live);
+  assert(agent_icon(true, false, false, false, Mode::Listening, 4000) == AgentIcon::Listening);
+  assert(agent_icon(true, false, false, false, Mode::Speaking, 100) == AgentIcon::Speaking);
+  assert(agent_icon(true, false, false, false, Mode::Thinking, 250) == AgentIcon::Thinking);
+  assert(agent_icon(true, false, false, false, Mode::Standby, 5000) == AgentIcon::Live);
+  assert(agent_icon(true, false, false, true, Mode::Speaking, 50) == AgentIcon::Muted);
+  assert(agent_icon(false, false, true, true, Mode::Idle, 0) == AgentIcon::Lost);
   assert(wifi_levels(-127) == 0 && wifi_levels(-70) == 1);
   assert(wifi_levels(-69) == 2 && wifi_levels(-60) == 2 && wifi_levels(-59) == 3);
   assert(battery_pixels(-1) == 0 && battery_pixels(0) == 0);
@@ -66,8 +81,8 @@ int main() {
   assert(live_pulse(2000).diameter == 18 && live_pulse(2000).brightness == 55);
   for (unsigned ms = 0; ms < 4000; ++ms) {
     const auto p = live_pulse(ms), next = live_pulse(ms + 1), repeat = live_pulse(ms + 4000);
-    assert(p.x() * 2 + p.diameter == 320 && p.y() * 2 + p.diameter == 32);
-    assert(p.x() + p.diameter <= 174 && p.y() + p.diameter <= 29);
+    assert(p.x() * 2 + p.diameter == 44 && p.y() * 2 + p.diameter == 32);
+    assert(p.x() >= 8 && p.x() + p.diameter <= 36 && p.y() + p.diameter <= 29);
     assert(p.diameter == repeat.diameter && p.brightness == repeat.brightness);
     if (ms < 2000) {
       assert(p.diameter >= next.diameter && p.brightness >= next.brightness);

@@ -3,7 +3,7 @@
 #include "StandaloneWifi.hpp"
 #include "Battery.hpp"
 #include <cstdio>
-#include "FaceAnimation.hpp"
+#include "StatusIcons.hpp"
 #include "ExpressionTool.hpp"
 #include "LiveFonts.h"
 #include "esp_log.h"
@@ -16,15 +16,17 @@ namespace stackchan::face {
 namespace {
 constexpr unsigned white = 0xfff8ed;
 lv_obj_t *panel, *touch, *eyes[2], *cheeks[2], *mouth, *tongue, *smile;
-lv_obj_t *subtitle, *badge, *live_ring, *live_inset, *dots[3];
+lv_obj_t *subtitle, *badge, *session_icon, *tracking_icon, *dots[3];
 uint32_t live_since;
-bool live_visible;
+bool live_visible, starting_live, lost_live;
+AgentIcon session_state = AgentIcon::Ready;
+EyeIcon eye_state = EyeIcon::Closed;
 Animation anim;
 Emotion emotion;
 Override model;
 lv_obj_t *gesture_text, *camera_button, *camera_text;
 lv_obj_t *charge_text, *meter, *fill, *toggle, *network, *indicators, *handle;
-lv_obj_t *bolt, *wifi_bands[3], *wifi_dot, *wifi_state, *mode_icon;
+lv_obj_t *bolt, *wifi_bands[3], *wifi_dot, *wifi_state;
 Drawer drawer;
 bool camera_was_on, muted;
 #ifdef STACKCHAN_ZH_CAPTIONS
@@ -167,7 +169,7 @@ void gesture(lv_event_t *e) {
       tracking::enable(false);
     ESP_LOGI("Face", "full captions=%d", full);
   } else if (dx < 14 && dy < 14) {
-    if (!full && busy && up.y < 34 && up.x < 90) {
+    if (!full && busy && in_stop_target(down.x, down.y) && in_stop_target(up.x, up.y)) {
       tracking::enable(false);
       live_esp32_stop();
       return;
@@ -221,24 +223,47 @@ Mood expression(uint32_t now) {
   return Mood::Calm;
 }
 
-void draw_live_pulse(uint32_t elapsed) {
-  const auto pulse = live_pulse(elapsed);
-  static LivePulse last{};
-  if (pulse.diameter != last.diameter) {
-    lv_obj_set_pos(live_ring, pulse.x(), pulse.y());
-    lv_obj_set_size(live_ring, pulse.diameter, pulse.diameter);
-    lv_obj_set_size(live_inset, pulse.diameter - 6, pulse.diameter - 6);
+void draw_status(lv_event_t *event) {
+  auto *obj = static_cast<lv_obj_t *>(lv_event_get_target(event));
+  lv_area_t bounds;
+  lv_obj_get_coords(obj, &bounds);
+  const auto eye_color = eye_state == EyeIcon::Closed ? grey :
+                         eye_state == EyeIcon::Locked ? live_green : amber;
+  StatusPen pen{lv_event_get_layer(event), bounds.x1 + 14, bounds.y1 + 14,
+                lv_color_hex(obj == session_icon ? agent_color(session_state) : eye_color)};
+  if (obj == session_icon)
+    pen.agent(session_state, ms() - live_since);
+  else
+    pen.eye(eye_state);
+}
+
+void update_agent(uint32_t now) {
+  const auto next = agent_icon(live_visible, starting_live, lost_live, muted,
+                               anim.mode, now - live_since);
+  static constexpr const char *zh[] = {"就绪", "连接中", "已连接", "聆听中",
+                                       "思考中", "说话中", "已静音", "已断开"};
+  static constexpr const char *en[] = {"READY", "LINK", "LIVE", "LISTEN",
+                                       "THINK", "TALK", "MUTED", "LOST"};
+  if (next != session_state) {
+    session_state = next;
+    ESP_LOGI("Face", "Agent=%s", en[unsigned(next)]);
+    lv_obj_invalidate(session_icon);
+  } else if (next == AgentIcon::Connecting || next == AgentIcon::Live ||
+             next == AgentIcon::Thinking) {
+    lv_obj_invalidate(session_icon);
   }
-  if (pulse.brightness != last.brightness)
-    lv_obj_set_style_bg_color(live_ring, lv_color_mix(lv_color_hex(0x63ffb7),
-                              lv_color_black(), pulse.brightness), 0);
-  last = pulse;
+  if (drawer.details && !preview) {
+    const auto *name = (chinese ? zh : en)[unsigned(next)];
+    if (strcmp(lv_label_get_text(badge), name)) {
+      lv_label_set_text(badge, name);
+      lv_obj_set_style_text_color(badge, lv_color_hex(agent_color(next)), 0);
+    }
+  }
 }
 
 void frame(lv_timer_t *) {
   const auto energy = speaker.take();
   const auto now = ms();
-  const auto before = anim.mode;
   anim.tick(now, energy, active, connecting, standby, tool, esp_random());
   const auto incoming = pending.exchange(0);
   if (active)
@@ -253,8 +278,7 @@ void frame(lv_timer_t *) {
                  std::memory_order_relaxed);
   if (!visible)
     return;
-  if (live_visible)
-    draw_live_pulse(now - live_since);
+  update_agent(now);
   drawer.tick(now, lv_obj_has_state(touch, LV_STATE_PRESSED));
   const bool thinking = mood == Mood::Thinking || connecting;
   const bool joy = mood == Mood::Happy || mood == Mood::Laugh;
@@ -341,14 +365,6 @@ void frame(lv_timer_t *) {
       lv_label_set_text(badge, palette[unsigned(mood)].name);
       lv_obj_set_style_text_color(badge, lv_color_hex(0x98ddd8), 0);
     }
-  } else if (before != anim.mode || !*lv_label_get_text(badge)) {
-    static constexpr const char *names[] = {"READY", "CONNECTING", "STANDBY",
-                                            "LISTENING", "THINKING", "SPEAKING"};
-    static constexpr const char *zh[] = {"就绪", "连接中", "待命", "聆听中", "思考中", "说话中"};
-    lv_label_set_text(badge, muted && active ? (chinese ? "已静音" : "MUTED") :
-                      (chinese ? zh : names)[int(anim.mode)]);
-    lv_obj_set_style_text_color(badge, lv_color_hex(thinking ? 0xc2adff :
-        anim.mode == Mode::Speaking ? 0xffcb75 : 0x72e1da), 0);
   }
 }
 } // namespace
@@ -358,10 +374,15 @@ int drawer_offset() { return visible ? drawer.offset : 0; }
 void init(lv_obj_t *screen, const lv_font_t *font) {
   panel = box(screen, 320, 240, 0, false);
   const auto *ui = chinese ? font : &live_font_16;
-  badge = label(2, ui);
-  lv_obj_set_size(badge, 100, ui->line_height);
-  lv_obj_set_x(badge, 9);
+  badge = label(29, ui);
+  lv_obj_set_width(badge, 64);
   lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_LEFT, 0);
+  session_icon = box(panel, 28, 28, 0, false);
+  tracking_icon = box(panel, 28, 28, 0, false);
+  lv_obj_set_pos(session_icon, 8, 2);
+  lv_obj_set_pos(tracking_icon, 42, 2);
+  for (auto *obj : {session_icon, tracking_icon})
+    lv_obj_add_event_cb(obj, draw_status, LV_EVENT_DRAW_MAIN, nullptr);
   auto icon = [](int x, int w, const char *symbol) {
     auto *obj = label(6, &lv_font_montserrat_18);
     lv_obj_set_x(obj, x);
@@ -369,12 +390,6 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
     lv_label_set_text(obj, symbol);
     return obj;
   };
-  live_ring = box(panel, 26, 26, 0x63ffb7);
-  live_inset = box(live_ring, 20, 20, 0x000000);
-  lv_obj_center(live_inset);
-  lv_obj_center(box(live_inset, 8, 8, 0x63ffb7));
-  show(live_ring, false);
-  mode_icon = icon(174, 48, "");
   wifi_state = icon(221, 34, "");
   for (int i = 0; i < 3; ++i) {
     const int radius = 6 + i * 5;
@@ -386,16 +401,16 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   bolt = icon(258, 20, LV_SYMBOL_CHARGE);
   lv_obj_set_style_text_color(bolt, lv_color_hex(0x62dfad), 0);
   indicators = label(29, ui);
-  lv_obj_set_pos(indicators, 10, 29);
-  lv_obj_set_width(indicators, 74);
+  lv_obj_set_pos(indicators, 68, 29);
+  lv_obj_set_width(indicators, 128);
   network = label(33, &live_font_16);
-  lv_obj_set_pos(network, 88, 33);
-  lv_obj_set_width(network, 144);
+  lv_obj_set_pos(network, 196, 33);
+  lv_obj_set_width(network, 72);
   handle = box(panel, 34, 3, 0x46575c);
   lv_obj_set_pos(handle, 143, 236);
   charge_text = label(33, &live_font_16);
-  lv_obj_set_size(charge_text, 72, live_font_16.line_height);
-  lv_obj_set_x(charge_text, 234);
+  lv_obj_set_size(charge_text, 48, live_font_16.line_height);
+  lv_obj_set_x(charge_text, 268);
   lv_obj_set_style_text_align(charge_text, LV_TEXT_ALIGN_RIGHT, 0);
   meter = box(panel, 26, 14, 0, false);
   lv_obj_set_pos(meter, 280, 9);
@@ -485,14 +500,12 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   const auto now = ms();
   const bool live = show_live_icon(s.network_required, s.webrtc_connected,
                                    s.active, s.webrtc_lost);
+  starting_live = s.network_required && !s.active;
+  lost_live = s.webrtc_lost;
   if (live_visible != live) {
     live_visible = live;
-    if (live) {
-      live_since = now;
-      draw_live_pulse(0);
-    }
-    show(live_ring, live);
-    ESP_LOGI("Face", "Live ring=%d peer=%d active=%d", live, s.webrtc_connected, s.active);
+    live_since = now;
+    ESP_LOGI("Face", "Live=%d peer=%d active=%d", live, s.webrtc_connected, s.active);
   }
   const bool final = !s.busy && s.usage.started;
   if (final && !was_final) {
@@ -568,13 +581,13 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
       lv_obj_set_style_arc_color(wifi_bands[i], i < levels ? signal : lv_color_hex(0x435057), 0);
     }
   }
-  char wifi[24] = "Wi-Fi --";
+  char wifi[24] = "--dBm";
   if (scanning)
-    strcpy(wifi, busy ? "Wi-Fi ..." : "Scan...");
+    strcpy(wifi, busy ? "Queued" : "Scan...");
   else if (!online)
     strcpy(wifi, "Offline");
   else if (levels)
-    snprintf(wifi, sizeof(wifi), "Wi-Fi %d dBm", rssi);
+    snprintf(wifi, sizeof(wifi), "%ddBm", rssi);
   if (strcmp(lv_label_get_text(network), wifi)) {
     lv_label_set_text(network, wifi);
     lv_obj_set_style_text_color(network, signal, 0);
@@ -605,25 +618,26 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   lv_obj_set_height(touch, 181 + std::min(offset, 59));
   lv_obj_set_y(subtitle, drawer.caption_y());
   show(handle, offset == 64);
-  const char *flags = camera ? (actions ? (chinese ? "跟随" : "TRK") :
-                                         (chinese ? "眼神" : "CAM")) :
-                             (actions ? (chinese ? "动作" : "ACT") : "");
-  if (waiting)
-    flags = chinese ? "等待" : "WAIT";
-  if (strcmp(lv_label_get_text(indicators), flags))
-    lv_label_set_text(indicators, flags);
-  const auto status_ink = lv_color_hex(camera && tracking::locked ? 0x63ffb7 : 0xffbc68);
-  if (!lv_color_eq(lv_obj_get_style_text_color(indicators, LV_PART_MAIN), status_ink))
-    lv_obj_set_style_text_color(indicators, status_ink, 0);
-  const char *symbol = waiting ? LV_SYMBOL_REFRESH :
-      camera ? (actions ? LV_SYMBOL_LEFT LV_SYMBOL_EYE_OPEN LV_SYMBOL_RIGHT :
-                          LV_SYMBOL_EYE_OPEN) :
-      actions ? LV_SYMBOL_LEFT LV_SYMBOL_RIGHT : "";
-  if (strcmp(lv_label_get_text(mode_icon), symbol))
-    lv_label_set_text(mode_icon, symbol);
-  if (!lv_color_eq(lv_obj_get_style_text_color(mode_icon, LV_PART_MAIN), status_ink))
-    lv_obj_set_style_text_color(mode_icon, status_ink, 0);
+  const auto eye = eye_icon(camera, tracking::locked.load() && !waiting);
+  if (eye != eye_state) {
+    eye_state = eye;
+    lv_obj_invalidate(tracking_icon);
+  }
   const bool details = drawer.details && offset == 64;
+  if (details) {
+    const char *tracking_name = chinese ?
+        (waiting ? "等待中" : !camera ? "追踪关" : eye == EyeIcon::Locked ? "已锁定" : "寻找中") :
+        (waiting ? "WAIT" : !camera ? "OFF" : eye == EyeIcon::Locked ? "LOCK" : "FIND");
+    char flags[40];
+    snprintf(flags, sizeof(flags), "%s %s", tracking_name, motion_name(actions));
+    if (strcmp(lv_label_get_text(indicators), flags))
+      lv_label_set_text(indicators, flags);
+    lv_obj_set_style_text_color(indicators, lv_color_hex(actions ? amber : grey), 0);
+  }
+  show(badge, details || preview);
+  lv_obj_set_width(badge, preview ? 120 : 64);
+  lv_obj_set_y(badge, preview ? 2 : 29);
+  lv_obj_set_x(badge, preview ? 84 : 4);
   show(indicators, details);
   show(network, details);
   show(charge_text, details);
