@@ -3,8 +3,8 @@
 #include "lvgl.h"
 
 namespace stackchan::face {
-constexpr unsigned live_green = 0x63ffb7;
-constexpr unsigned amber = 0xffbc68;
+constexpr unsigned live_green = 0x00f58a;
+constexpr unsigned amber = 0xff9500;
 constexpr unsigned grey = 0xadc1cc;
 
 constexpr unsigned agent_color(AgentIcon state) {

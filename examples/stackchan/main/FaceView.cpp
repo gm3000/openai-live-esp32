@@ -14,7 +14,9 @@
 
 namespace stackchan::face {
 namespace {
-constexpr unsigned white = 0xfff8ed;
+constexpr unsigned warm_white = 0xffe5ca;
+constexpr unsigned wifi_green = 0x29d9b5;
+constexpr int cheek_opacity = 220;
 lv_obj_t *panel, *touch, *eyes[2], *cheeks[2], *mouth, *tongue, *smile;
 lv_obj_t *subtitle, *badge, *session_icon, *tracking_icon, *dots[3];
 uint32_t live_since;
@@ -190,7 +192,7 @@ lv_obj_t *arc(int size, int width, int start, int end) {
   lv_arc_set_bg_angles(obj, start, end);
   lv_obj_set_style_arc_width(obj, width, LV_PART_MAIN);
   lv_obj_set_style_arc_rounded(obj, true, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(obj, lv_color_hex(white), LV_PART_MAIN);
+  lv_obj_set_style_arc_color(obj, lv_color_hex(warm_white), LV_PART_MAIN);
   lv_obj_set_style_arc_opa(obj, LV_OPA_TRANSP, LV_PART_INDICATOR);
   return obj;
 }
@@ -293,7 +295,7 @@ void frame(lv_timer_t *) {
     shown = mood;
     ESP_LOGI("Face", "expression=%s preview=%d", palette[unsigned(mood)].name, preview);
     for (auto *cheek : cheeks) {
-      const int opacity = shy || joy ? 255 : sad || asleep ? 65 : 155;
+      const int opacity = shy || joy ? 255 : sad || asleep ? 65 : cheek_opacity;
       lv_obj_set_style_bg_opa(cheek, opacity * (30 + strength * 7 / 10) / 100, 0);
       lv_obj_set_width(cheek, shy ? 44 : 32);
     }
@@ -396,7 +398,7 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
     wifi_bands[i] = arc(radius * 2, 3, 222, 318);
     lv_obj_set_pos(wifi_bands[i], 238 - radius, 23 - radius);
   }
-  wifi_dot = box(panel, 4, 4, 0x83cbbb);
+  wifi_dot = box(panel, 4, 4, wifi_green);
   lv_obj_set_pos(wifi_dot, 236, 21);
   bolt = icon(258, 20, LV_SYMBOL_CHARGE);
   lv_obj_set_style_text_color(bolt, lv_color_hex(0x62dfad), 0);
@@ -424,10 +426,10 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   update_battery();
   subtitle = label(151, font);
   for (auto &eye : eyes)
-    eye = box(panel, 26, 41, white);
+    eye = box(panel, 26, 41, warm_white);
   for (auto &cheek : cheeks) {
-    cheek = box(panel, 32, 9, 0xff8096);
-    lv_obj_set_style_bg_opa(cheek, 155, 0);
+    cheek = box(panel, 32, 9, 0xff426e);
+    lv_obj_set_style_bg_opa(cheek, cheek_opacity, 0);
   }
   for (auto &dot : dots)
     dot = box(panel, 6, 6, 0xc2adff);
@@ -565,8 +567,8 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   const int rssi = board::wifi_rssi();
   const bool scanning = board::wifi_scanning();
   const int levels = online ? wifi_levels(rssi) : 0;
-  const auto signal = lv_color_hex(scanning ? 0xffbc68 : !online ? 0xff887a :
-                                   !levels ? 0x82949b : levels == 1 ? 0xffbc68 : 0x83cbbb);
+  const auto signal = lv_color_hex(scanning ? amber : !online ? 0xff887a :
+                                   !levels ? 0x82949b : levels == 1 ? amber : wifi_green);
   const int state = scanning ? 5 : !online ? 4 : levels;
   static int last_state = -1;
   if (state != last_state) {
@@ -598,7 +600,7 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   if (strcmp(lv_label_get_text(gesture_text), motion_name(actions))) {
     lv_label_set_text(gesture_text, motion_name(actions));
     lv_obj_set_style_text_color(gesture_text,
-                               lv_color_hex(actions ? 0xffbc68 : 0x82949b), 0);
+                               lv_color_hex(actions ? amber : 0x82949b), 0);
   }
   const bool camera = tracking::enabled.load();
   static bool prev_camera, prev_actions, prev_wait;
@@ -654,7 +656,7 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
     hint = chinese ? "等待中" : "WAIT";
   if (strcmp(lv_label_get_text(camera_text), hint))
     lv_label_set_text(camera_text, hint);
-  const auto ink = lv_color_hex(!camera ? 0x82949b : tracking::locked ? 0x63ffb7 : 0xffbc68);
+  const auto ink = lv_color_hex(!camera ? 0x82949b : tracking::locked ? live_green : amber);
   if (!lv_color_eq(lv_obj_get_style_text_color(camera_text, LV_PART_MAIN), ink))
     lv_obj_set_style_text_color(camera_text, ink, 0);
   const bool next = available && !full;
