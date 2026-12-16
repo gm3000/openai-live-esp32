@@ -19,6 +19,10 @@ namespace {
 constexpr const char *TAG = "LiveWifi";
 std::atomic<bool> ready{false}, next{false};
 std::atomic<uint32_t> associated_at{0};
+#ifdef STACKCHAN_FACE
+std::atomic<int> signal_dbm{-127};
+std::atomic<bool> rescan{false}, scanning{false}, disconnected{false};
+#endif
 void event(void *, esp_event_base_t base, int32_t id, void *data) {
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
     associated_at = uint32_t(esp_timer_get_time() / 1000) | 1;
@@ -29,7 +33,13 @@ void event(void *, esp_event_base_t base, int32_t id, void *data) {
   } else if ((base == WIFI_EVENT && (id == WIFI_EVENT_STA_DISCONNECTED ||
                                      id == WIFI_EVENT_STA_STOP)) ||
              (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP)) {
+#ifdef STACKCHAN_FACE
+    if (ready.exchange(false))
+      disconnected = true;
+    signal_dbm = -127;
+#else
     ready = false;
+#endif
     associated_at = 0;
     live_esp32_network_changed(false);
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED)
@@ -44,11 +54,75 @@ void run(void *) {
   int attempt = -1;
   int64_t retry[live_wifi::MAX_PROFILES]{};
   int64_t next_scan = 0;
+#ifdef STACKCHAN_FACE
+  live_wifi::Roam roam;
+  int64_t poll = 0;
+#endif
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(250));
     const int64_t now = esp_timer_get_time() / 1000;
     live_esp32_status_t status{};
     live_esp32_status(&status);
+#ifdef STACKCHAN_FACE
+    if (disconnected.exchange(false)) {
+      next_scan = now + 500;
+      attempt = -1;
+      roam.weak = 0;
+    }
+    if (ready && (now >= poll || (!status.busy && rescan.load()))) {
+      poll = now + 2000;
+      wifi_ap_record_t current{};
+      if (esp_wifi_sta_get_ap_info(&current) == ESP_OK) {
+        signal_dbm = current.rssi;
+        const bool manual = !status.busy && rescan.exchange(false);
+        if (!status.busy && attempt >= 0 && roam.due(current.rssi, now, manual)) {
+          // Scan while still associated. Do not disconnect for a marginal gain.
+          scanning = true;
+          wifi_scan_config_t search{};
+          search.ssid = current.ssid;
+          search.show_hidden = true;
+          uint16_t n = 64;
+          auto err = esp_wifi_scan_start(&search, true);
+          if (err == ESP_OK)
+            err = esp_wifi_scan_get_ap_records(&n, aps);
+          if (err != ESP_OK)
+            esp_wifi_clear_ap_list();
+          int best = -1;
+          for (int i = 0; err == ESP_OK && i < n; ++i) {
+            if (aps[i].authmode == current.authmode &&
+                !strncmp(reinterpret_cast<const char *>(aps[i].ssid),
+                         reinterpret_cast<const char *>(current.ssid), sizeof(current.ssid)) &&
+                memcmp(aps[i].bssid, current.bssid, 6) &&
+                live_wifi::Roam::better(current.rssi, aps[i].rssi, manual) &&
+                (best < 0 || aps[i].rssi > aps[best].rssi))
+              best = i;
+          }
+          wifi_config_t cfg{};
+          live_esp32_status(&status);
+          if (best >= 0 && ready && !status.busy &&
+              esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+            cfg.sta.bssid_set = true;
+            memcpy(cfg.sta.bssid, aps[best].bssid, 6);
+            cfg.sta.channel = aps[best].primary;
+            ESP_LOGI(TAG, "Mesh switch rssi=%d target=%d channel=%u",
+                     current.rssi, aps[best].rssi, aps[best].primary);
+            esp_wifi_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(150));
+            disconnected = false;
+            err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+            if (err == ESP_OK)
+              err = esp_wifi_connect();
+            next_scan = esp_timer_get_time() / 1000 + (err == ESP_OK ? 9000 : 500);
+          } else {
+            ESP_LOGI(TAG, "Mesh scan rssi=%d candidate=%d result=%s",
+                     current.rssi, best, esp_err_to_name(err));
+          }
+          scanning = false;
+          continue;
+        }
+      }
+    }
+#endif
     if (status.busy) {
       if (status.network_required && !ready)
         live_esp32_stop();
@@ -64,7 +138,11 @@ void run(void *) {
                    live_wifi::waiting_for_dhcp(uint32_t(now), associated_at)))
       continue;
     if (attempt >= 0)
+#ifdef STACKCHAN_FACE
+      retry[attempt] = now + (LIVE_WIFI_PROFILE_COUNT == 1 ? 0 : 30000);
+#else
       retry[attempt] = now + 30000;
+#endif
     attempt = -1;
     // This worker is the only writer of Wi-Fi configuration. No scan runs
     // during an active call or while a successful association awaits DHCP.
@@ -111,7 +189,11 @@ void run(void *) {
     ESP_LOGI(TAG, "Profile %d rssi=%d: %s", selected + 1, rssi[selected],
              esp_err_to_name(result));
     attempt = selected;
+#ifdef STACKCHAN_FACE
+    next_scan = esp_timer_get_time() / 1000 + 9000;
+#else
     next_scan = esp_timer_get_time() / 1000 + 30000;
+#endif
   }
 }
 } // namespace
@@ -157,7 +239,18 @@ void wifi_init() {
                       ? ESP_OK
                       : ESP_ERR_NO_MEM);
 }
-bool wifi_ready() { return ready; }
+#ifdef STACKCHAN_FACE
+int wifi_rssi() { return signal_dbm.load(); }
+void wifi_rescan() { rescan = true; }
+bool wifi_scanning() { return scanning.load() || rescan.load(); }
+#endif
+bool wifi_ready() {
+#ifdef STACKCHAN_FACE
+  return ready && !scanning;
+#else
+  return ready;
+#endif
+}
 void wifi_next() { next = true; }
 void wifi_status() {
   wifi_ap_record_t ap{};

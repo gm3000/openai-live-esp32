@@ -5,6 +5,35 @@
 #include <cstdint>
 
 namespace stackchan::face {
+constexpr int wifi_levels(int rssi) {
+  return rssi <= -127 ? 0 : rssi <= -70 ? 1 : rssi <= -60 ? 2 : 3;
+}
+constexpr int battery_pixels(int percent) {
+  return percent <= 0 ? 0 : std::clamp((20 * percent + 50) / 100, 1, 20);
+}
+struct Drawer {
+  uint32_t last = 0;
+  bool open = false, details = false;
+  int offset = 64;
+  void reveal(uint32_t now) {
+    details = false;
+    open = true;
+    last = now;
+  }
+  void pull_down(uint32_t now) {
+    open = false;
+    details = true;
+    last = now;
+  }
+  void tick(uint32_t now, bool pressed) {
+    if ((open || details) && pressed)
+      last = now;
+    if (now - last >= 5000)
+      open = details = false;
+    offset = std::clamp(offset + (open ? -10 : 8), 0, 64);
+  }
+  int caption_y() const { return 151 + offset * 59 / 64; }
+};
 // One writer (speaker), one reader (LVGL). No audio buffers cross tasks.
 class Envelope {
   std::atomic<unsigned> peak{0};

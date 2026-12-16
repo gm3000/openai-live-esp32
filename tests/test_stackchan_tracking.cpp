@@ -4,6 +4,11 @@
 using namespace stackchan::tracking;
 
 int main() {
+  assert(can_start(2097152, 20480, 4096));
+  assert(can_start(7184872, 38703, 7936));
+  assert(!can_start(7184872, 38703, 3456));
+  assert(!can_start(7184872, 19000, 16384));
+  assert(!can_start(2097151, 38703, 16384));
   AudioPacing pacing;
   assert(pacing.sample(0, true, 4));
   assert(pacing.sample(200, true, 4));

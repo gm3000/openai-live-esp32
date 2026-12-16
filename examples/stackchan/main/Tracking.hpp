@@ -8,6 +8,7 @@ esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *));
 }
 namespace stackchan::tracking {
 inline std::atomic<bool> enabled{false}, locked{false}, available{false};
+inline std::atomic<bool> waiting{false}, failed{false};
 inline std::atomic<unsigned> pauses{0};
 inline std::atomic<uint32_t> epoch{0};
 inline std::atomic<unsigned> gaze{0};

@@ -1,9 +1,16 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cstddef>
 #include <cstdlib>
 
 namespace stackchan::tracking {
+// Gate new camera allocations, not running streams. The driver checks
+// actual allocation success. A fragmented heap may have plenty of total RAM.
+inline bool can_start(size_t psram, size_t internal, size_t dma_block) {
+  return psram >= 2 * 1024 * 1024 && internal >= 20 * 1024 && dma_block >= 4096;
+}
+
 // Throttle inference only, leaving capture, cancellation and pose limits intact.
 struct AudioPacing {
   uint32_t previous = 0, pressure_at = 0, started_at = 0;

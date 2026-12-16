@@ -80,7 +80,11 @@ int main() {
     assert(!parse_expression(bad, e));
   Cooldown gate;
   assert(gate.reserve(0));
+  assert(gate.remaining_seconds(0) == 8);
+  assert(gate.remaining_seconds(1000000) == 7);
   assert(!gate.reserve(7999999));
+  assert(gate.remaining_seconds(7999999) == 1);
+  assert(gate.remaining_seconds(8000000) == 0);
   assert(gate.reserve(8000000));
 
   const int low[] = {20, 20}, high[] = {1000, 1000};

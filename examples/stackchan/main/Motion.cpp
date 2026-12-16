@@ -30,9 +30,6 @@ int yaw_zero = YAW_ZERO, pitch_zero = PITCH_ZERO;
 int servo_min[2]{}, servo_max[2]{1000, 1000};
 std::atomic<uint32_t> cancel_epoch{0};
 std::atomic<bool> diagnostic_busy{false};
-struct Feedback {
-  int position, load, temperature;
-};
 
 esp_err_t reg_read(uint8_t reg, uint8_t &value) {
   return i2c_master_transmit_receive(expander, &reg, 1, &value, 1, 20);
@@ -96,14 +93,14 @@ bool position(uint8_t id, int raw_position) {
 }
 bool feedback(uint8_t id, Feedback &f) {
   uint8_t bytes[8];
-  if (!read(id, 56, bytes, sizeof(bytes)))
+  f.valid = read(id, 56, bytes, sizeof(bytes));
+  if (!f.valid)
     return false;
   f.position = (bytes[0] << 8) | bytes[1];
   int load = (bytes[4] << 8) | bytes[5];
   f.load = load & 0x3ff;
   f.temperature = bytes[7];
-  bool safe = f.position >= 0 && f.position <= 1000 && f.temperature < 65 &&
-              f.load < 800;
+  const bool safe = !f.issue();
   if (!safe)
     ESP_LOGE(TAG, "Unsafe servo feedback id=%u raw=%d load=%d temperature=%d",
              id, f.position, f.load, f.temperature);
@@ -301,7 +298,9 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
              request.duration);
     gesture = request.gesture;
     if (gesture == face::Gesture::None || !face::gestures_enabled.load()) {
-      snprintf(out, cap, "Expression accepted. No gesture performed.");
+      snprintf(out, cap, "Expression accepted. %s",
+               gesture == face::Gesture::None ? "No gesture requested."
+                                              : "Gesture skipped: actions_disabled.");
       return ESP_OK;
     }
   }
@@ -324,7 +323,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     return ESP_ERR_INVALID_ARG;
   }
   if (!bus_lock || xSemaphoreTake(bus_lock, follow ? 0 : pdMS_TO_TICKS(180)) != pdTRUE) {
-    snprintf(out, cap, "Motor controller busy or unavailable.");
+    snprintf(out, cap, "%s", bus_lock ? "controller_busy" : "controller_unavailable");
     return ESP_ERR_INVALID_STATE;
   }
   struct Unlock {
@@ -335,19 +334,22 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
            (acting && !face::gestures_enabled.load());
   };
   if (!ready || stopped()) {
-    snprintf(out, cap, "Motor controller unavailable or request cancelled.");
+    snprintf(out, cap, "%s", ready ? "request_cancelled" : "controller_unavailable");
     return ESP_ERR_INVALID_STATE;
   }
   static face::Cooldown cooldown;
-  if (acting && !cooldown.reserve(esp_timer_get_time())) {
-    snprintf(out, cap, "Expression accepted. Gesture skipped during cooldown.");
+  const auto now = esp_timer_get_time();
+  if (acting && !cooldown.reserve(now)) {
+    snprintf(out, cap, "Expression accepted. Gesture skipped: gesture_rate_limit retry_after_s=%u",
+             cooldown.remaining_seconds(now));
+    ESP_LOGI(TAG, "%s", out);
     return ESP_OK;
   }
   Feedback yaw{}, pitch{};
   if (!measured(yaw, pitch)) {
     release(true);
-    snprintf(out, cap,
-             "Servo feedback failed or load/temperature exceeded limits.");
+    feedback_error(out, cap, yaw, pitch);
+    ESP_LOGE(TAG, "%s", out);
     return ESP_FAIL;
   }
   if (query) {
@@ -397,6 +399,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     snprintf(out, cap, "Requested move exceeds the bounded motion duration.");
     return ESP_ERR_INVALID_ARG;
   }
+  bool settle_timeout = false;
   bool ok = !stopped() && position(1, start_y) && !stopped() &&
             position(2, start_p) && !stopped() && torque(1, true) &&
             !stopped() && torque(2, true);
@@ -429,12 +432,14 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
                     : 0;
       vTaskDelay(pdMS_TO_TICKS(20));
     }
+    settle_timeout = ok && settled < 3;
     ok = ok && settled >= 3;
     start_y = end_y;
     start_p = end_p;
   }
   bool was_cancelled = stopped();
   ok = ok && !was_cancelled;
+  const bool completed = ok;
   const bool released = release(!ok && !was_cancelled);
   ok = ok && released;
   ESP_LOGI(
@@ -445,11 +450,15 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
       degrees(pitch.position, pitch_zero),
       (esp_timer_get_time() - began) / 1000, ok, was_cancelled);
   if (!ok) {
-    snprintf(out, cap,
-             was_cancelled && released
-                 ? "Movement cancelled; torque released."
-                 : "Movement incomplete; controller disabled and motor "
-                   "shutdown requested. Check USB diagnostics before reboot.");
+    if (was_cancelled && released)
+      snprintf(out, cap, "Movement cancelled; torque released.");
+    else if (was_cancelled || completed)
+      snprintf(out, cap, "torque_release_failed. Controller disabled. Inspect before reboot.");
+    else if (settle_timeout)
+      snprintf(out, cap, "settle_timeout. Controller disabled. Inspect before reboot.");
+    else
+      feedback_error(out, cap, yaw, pitch);
+    ESP_LOGE(TAG, "%s", out);
     return was_cancelled ? ESP_ERR_INVALID_STATE : ESP_FAIL;
   }
   if (acting)

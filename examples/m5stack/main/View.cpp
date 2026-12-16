@@ -445,7 +445,13 @@ void view_update() {
   const bool conversation_visible = transcripts && !shown_photo;
   show(captions, conversation_visible && !face);
   show(usage, final && !movie && !face);
+#ifdef STACKCHAN_FACE
+  const int offset = stackchan::face::drawer_offset();
+  lv_obj_set_y(button, 193 + offset);
+  show(button, offset < 64 && (controls || shown_photo || !movie));
+#else
   show(button, controls || shown_photo || !movie);
+#endif
   text(status_label, status);
   show(session_badge, conversation_visible && !face && !state.photo_busy);
   if (conversation_visible) {

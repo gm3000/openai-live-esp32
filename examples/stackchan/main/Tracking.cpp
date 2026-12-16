@@ -97,29 +97,46 @@ void consume(uint8_t *data) {
 }
 
 void task(void *) {
-  unsigned failures = 0;
+  unsigned failures = 0, waits = 0;
+  uint32_t previous_epoch = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(150));
     stream_epoch = epoch.load();
     if (!running())
       continue;
-    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 2 * 1024 * 1024 ||
-        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) < 8192) {
-      ESP_LOGW(TAG, "Low memory; tracking disabled");
-      enable(false);
+    if (previous_epoch != stream_epoch) {
+      waits = failures = 0;
+      previous_epoch = stream_epoch;
+    }
+    const auto internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const auto dma = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (!can_start(heap_caps_get_free_size(MALLOC_CAP_SPIRAM), internal, dma)) {
+      waiting = true;
+      ESP_LOGW(TAG, "Camera waiting internal=%u dma=%u", unsigned(internal), unsigned(dma));
+      if (++waits >= 10 && running()) {
+        enable(false);
+        failed = true;
+      }
+      vTaskDelay(pdMS_TO_TICKS(850));
       continue;
     }
+    waits = 0;
+    waiting = false;
     filter = {};
     pacing = {};
     ESP_LOGI(TAG, "Local camera starting");
     const auto err = board::track_stream(running, consume);
     clear();
     ESP_LOGI(TAG, "Local camera released: %s", esp_err_to_name(err));
-    if (err == ESP_OK)
+    if (!running() || err == ESP_OK) {
       failures = 0;
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE && ++failures >= 3) {
+      continue;
+    }
+    waiting = true;
+    if (++failures >= 3) {
       ESP_LOGW(TAG, "Repeated capture failure, disabling tracking");
       enable(false);
+      failed = true;
       failures = 0;
     }
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -143,6 +160,8 @@ void enable(bool on) {
   if (enabled.exchange(next) == next)
     return;
   ++epoch;
+  waiting = false;
+  failed = false;
   clear();
   status();
 }

@@ -5,6 +5,28 @@
 #include <vector>
 using namespace stackchan;
 int main() {
+  {
+    Feedback yaw{1000, 799, 64, true}, pitch{0, 0, 0, true};
+    assert(!yaw.issue() && !pitch.issue());
+    char result[128];
+    auto error = [&]() {
+      feedback_error(result, sizeof(result), yaw, pitch);
+      return std::string(result);
+    };
+    assert(error().find("servo_communication_failed") == 0);
+    pitch.temperature = 65;
+    assert(error().find("temperature_limit axis=pitch") == 0);
+    assert(error().find("temperature_c=65") != std::string::npos);
+    pitch.valid = false;
+    assert(error().find("feedback_read_failed axis=pitch") == 0);
+    assert(error().find("temperature") == std::string::npos);
+    yaw.load = 800;
+    assert(error().find("load_limit axis=yaw") == 0);
+    yaw.position = 1001;
+    assert(error().find("position_invalid axis=yaw") == 0);
+    yaw.position = -1;
+    assert(error().find("position_invalid axis=yaw") == 0);
+  }
   assert(valid_servo_limits(20, 1003));
   assert(!valid_servo_limits(0, 0)); // continuous rotation
   assert(!valid_servo_limits(600, 400));

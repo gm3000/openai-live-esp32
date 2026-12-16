@@ -143,6 +143,9 @@ inline Path gesture_path(Gesture g, Point start, int y0, int p0,
 }
 struct Cooldown {
   int64_t next_us = 0;
+  unsigned remaining_seconds(int64_t now) const {
+    return now < next_us ? unsigned((next_us - now + 999999) / 1000000) : 0;
+  }
   bool reserve(int64_t now) {
     if (now < next_us)
       return false;

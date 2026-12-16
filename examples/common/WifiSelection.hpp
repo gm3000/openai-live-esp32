@@ -3,6 +3,26 @@
 #include <cstdint>
 
 namespace live_wifi {
+struct Roam {
+  unsigned weak = 0;
+  int64_t next_scan = 0;
+
+  bool due(int rssi, int64_t now, bool manual) {
+    if (rssi <= -70 && rssi > -127)
+      weak = weak < 3 ? weak + 1 : 3;
+    else
+      weak = 0;
+    if (!manual && (weak < 3 || now < next_scan))
+      return false;
+    weak = 0;
+    next_scan = now + 30000;
+    return true;
+  }
+  static bool better(int current, int candidate, bool manual) {
+    return candidate >= current + (manual ? 4 : 10);
+  }
+};
+
 constexpr size_t MAX_PROFILES = 8;
 constexpr uint32_t DHCP_GRACE_MS = 20000;
 // Association can complete near the end of a reconnect/scan deadline. Give

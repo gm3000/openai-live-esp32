@@ -7,8 +7,39 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 
 namespace stackchan {
+struct Feedback {
+  int position{}, load{}, temperature{};
+  bool valid{};
+  const char *issue() const {
+    if (!valid)
+      return "feedback_read_failed";
+    if (position < 0 || position > 1000)
+      return "position_invalid";
+    if (temperature >= 65)
+      return "temperature_limit";
+    if (load >= 800)
+      return "load_limit";
+    return nullptr;
+  }
+};
+
+inline void feedback_error(char *out, size_t cap, const Feedback &yaw,
+                           const Feedback &pitch) {
+  const bool pan = yaw.issue() != nullptr;
+  const auto &f = pan ? yaw : pitch;
+  const char *axis = pan ? "yaw" : "pitch";
+  if (!f.valid)
+    snprintf(out, cap, "feedback_read_failed axis=%s. Controller disabled. Inspect before reboot.", axis);
+  else if (f.issue())
+    snprintf(out, cap, "%s axis=%s position=%d temperature_c=%d load_raw=%d. Controller disabled. Inspect before reboot.",
+             f.issue(), axis, f.position, f.temperature, f.load);
+  else
+    snprintf(out, cap, "servo_communication_failed. Controller disabled. Inspect before reboot.");
+}
+
 constexpr int YAW_ZERO = 460, PITCH_ZERO = 620;
 constexpr int YAW_MIN = -40, YAW_MAX = 40, PITCH_MIN = 10, PITCH_MAX = 60;
 constexpr int CENTER_PITCH = 15;

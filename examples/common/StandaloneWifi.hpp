@@ -6,5 +6,10 @@ namespace board {
 void wifi_init();
 bool wifi_ready();
 void wifi_next();
+#ifdef STACKCHAN_FACE
+int wifi_rssi();
+void wifi_rescan();
+bool wifi_scanning();
+#endif
 void wifi_status();
 } // namespace board

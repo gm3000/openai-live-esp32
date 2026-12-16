@@ -3,6 +3,22 @@
 #include <cstdio>
 
 int main() {
+  live_wifi::Roam roam;
+  assert(!roam.due(-75, 0, false));
+  assert(!roam.due(-78, 2000, false));
+  assert(!roam.due(-52, 4000, false));
+  assert(!roam.due(-71, 6000, false));
+  assert(!roam.due(-72, 8000, false));
+  assert(roam.due(-74, 10000, false));
+  assert(!roam.due(-77, 12000, false));
+  assert(!roam.due(-77, 14000, false));
+  assert(!roam.due(-77, 16000, false));
+  assert(roam.due(-73, 40000, false));
+  assert(roam.due(-57, 41000, true));
+  assert(!roam.better(-70, -61, false));
+  assert(roam.better(-70, -60, false));
+  assert(!roam.better(-70, -67, true));
+  assert(roam.better(-70, -66, true));
   // A connection arriving just before the old scan deadline must receive a
   // full DHCP window; expiry still allows recovery from a stalled DHCP server.
   assert(!live_wifi::waiting_for_dhcp(30000, 0));
