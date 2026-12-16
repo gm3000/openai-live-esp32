@@ -45,7 +45,8 @@ struct AudioPacing {
   uint32_t previous = 0, pressure_at = 0, started_at = 0;
   bool initialized = false, limited = false;
 
-  bool sample(uint32_t now, bool active, uint32_t rebuffers) {
+  bool sample(uint32_t now, bool active, uint32_t rebuffers,
+              uint32_t minimum_ms = 0) {
     if (!active) {
       *this = {};
       return true;
@@ -57,7 +58,8 @@ struct AudioPacing {
     previous = rebuffers;
     if (limited && now - pressure_at >= 3000)
       limited = false;
-    if (initialized && limited && now - started_at < 500)
+    if (limited && minimum_ms < 500) minimum_ms = 500;
+    if (initialized && now - started_at < minimum_ms)
       return false;
     initialized = true;
     started_at = now;

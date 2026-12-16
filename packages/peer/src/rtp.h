@@ -12,8 +12,12 @@ typedef struct RtpEncoder RtpEncoder;
 typedef struct RtpDecoder RtpDecoder;
 typedef void (*RtpOnPacket)(uint8_t *packet, size_t bytes, void *user_data);
 
+#ifndef RTP_REORDER_CAPACITY
 #define RTP_REORDER_CAPACITY 8
+#endif
+#ifndef RTP_REORDER_WAIT_MS
 #define RTP_REORDER_WAIT_MS 40
+#endif
 #define RTP_RECEIVE_MAX_BYTES 1536
 typedef struct {
   uint8_t packet[RTP_RECEIVE_MAX_BYTES];

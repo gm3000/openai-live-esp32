@@ -180,9 +180,6 @@ void render_captions() {
   auto &snapshot = caption_buffers->snapshot;
 #endif
   live_esp32_transcripts(&snapshot);
-#ifdef STACKCHAN_FACE
-  stackchan::face::observe(snapshot);
-#endif
   live_caption_view::simplify(snapshot, glyph);
   auto next_line = [&](const char *value) {
     lv_text_attributes_t attributes{};

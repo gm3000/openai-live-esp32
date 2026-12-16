@@ -1,0 +1,324 @@
+"""Paired LAN endpoint for signaling, vision and legacy audio sessions."""
+import argparse
+import ctypes as C
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import secrets
+import select
+import socket
+import subprocess
+import sys
+import time
+
+from playout import Playout
+
+HERE = Path(__file__).resolve().parent
+PAIR = Path.home()/'.config/openai-live-esp32/terminal.key'
+LEGACY_JOIN, WAIT, READY, PCM, STOP, PING, EVENT, JOIN, SIGNAL, VISION = range(1, 11)
+FRAME, MAX = 960, 981
+LIB = C.CDLL(str(HERE/'build/libstackchan_lan.dylib'))
+P, B, N = C.c_void_p, C.c_char_p, C.c_size_t
+LIB.sc_channel.argtypes = [B, B, C.c_int]
+LIB.sc_channel.restype = P
+LIB.sc_release.argtypes = [P]
+LIB.sc_release.restype = None
+LIB.sc_open_packet.argtypes = [P, B, N, B]
+LIB.sc_seal.argtypes = [P, C.c_int, B, N, B]
+
+
+def key():
+    if PAIR.is_symlink() or PAIR.stat().st_mode & 0o077:
+        raise RuntimeError('Expected a private pairing file')
+    result = PAIR.read_bytes()
+    if len(result) != 32:
+        raise RuntimeError('Invalid pairing key')
+    return result
+
+
+def sign(secret, body):
+    return body + hmac.digest(secret, body, hashlib.sha256)
+
+
+def valid(secret, data, prefix, size):
+    return (len(data) == size and data.startswith(prefix) and
+            hmac.compare_digest(data, sign(secret, data[:-32])))
+
+
+class Channel:
+    def __init__(self, secret, nonces, server):
+        if len(secret) != 32 or len(nonces) != 32:
+            raise ValueError('Invalid handshake length')
+        self.handle = LIB.sc_channel(secret, nonces, int(server))
+        if not self.handle:
+            raise RuntimeError('Cipher initialization failed')
+        self.buf = C.create_string_buffer(MAX)
+
+    def close(self):
+        LIB.sc_release(self.handle)
+        self.handle = None
+
+    def pack(self, kind, data=b''):
+        if not self.handle:
+            raise ValueError('Closed')
+        n = LIB.sc_seal(self.handle, kind, data, len(data), self.buf)
+        if n < 0:
+            raise ValueError('Invalid message')
+        return self.buf.raw[:n]
+
+    def unpack(self, data):
+        if not self.handle:
+            return None
+        kind = LIB.sc_open_packet(self.handle, data, len(data), self.buf)
+        if kind < 0:
+            return None
+        return kind, self.buf.raw[:FRAME] if kind in (PCM, EVENT) else b''
+
+
+class Pairing:
+    def __init__(self, secret):
+        self.signal_only = self.vision_only = False
+        self.secret = secret
+        self.pending = None
+
+    def receive(self, data, addr, now):
+        if self.pending and now >= self.pending[0]:
+            self.pending[-1].close()
+            self.pending = None
+        if valid(self.secret, data, b'H', 49):
+            if self.pending and self.pending[1:3] == (addr, data):
+                return self.pending[3]
+            if self.pending:
+                self.pending[-1].close()
+            nonces = data[1:17] + secrets.token_bytes(16)
+            response = sign(self.secret, b'A'+nonces)
+            self.pending = (now+7, addr, data, response, Channel(self.secret, nonces, True))
+            return response
+        if self.pending and self.pending[1] == addr:
+            ch = self.pending[-1]
+            message = ch.unpack(data)
+            if message in ((JOIN, b''), (SIGNAL, b''), (VISION, b'')):
+                self.signal_only = message[0] == SIGNAL
+                self.vision_only = message[0] == VISION
+                self.pending = None
+                return ch
+        return None
+
+
+class Stream:
+    """Reassemble fixed-size records. A partial frame never extends a deadline."""
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = bytearray()
+        sock.settimeout(.25)
+        if sock.family == socket.AF_INET:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    def send(self, packet):
+        self.sock.sendall(packet)
+
+    def recv(self, timeout):
+        deadline = time.monotonic()+timeout
+        while True:
+            if self.buf:
+                size = {ord('H'): 49, ord('A'): 65, PCM: MAX, EVENT: MAX}.get(self.buf[0], 21)
+                if len(self.buf) >= size:
+                    packet = bytes(self.buf[:size])
+                    del self.buf[:size]
+                    return packet
+            remaining = deadline-time.monotonic()
+            if remaining <= 0 or not select.select([self.sock], [], [], remaining)[0]:
+                return None
+            data = self.sock.recv(8192)
+            if not data:
+                raise ConnectionError('Peer closed')
+            self.buf.extend(data)
+
+
+def call(stream, ch, command):
+    events, worker = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    with events, worker:
+        events.setblocking(False)
+        pump(stream, ch, command, events, worker)
+
+
+def pump(stream, ch, command, events, worker):
+    from vision import Tracker
+    # The pipe carries PCM only. First decoded audio proves session.started.
+    started = last = time.monotonic()
+    heartbeat = 0
+    ready = False
+    audio = Playout()
+    tracker = Tracker()
+    uplink = downlink = discarded = 0
+    child = subprocess.Popen(command + ['--robot-fd', str(worker.fileno())],
+                             pass_fds=(worker.fileno(),), stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, bufsize=0)
+    worker.close()
+    try:
+        os.set_blocking(child.stdin.fileno(), False)
+        os.set_blocking(child.stdout.fileno(), False)
+        while child.poll() is None:
+            now = time.monotonic()
+            if now-last > 3 or (not ready and now-started > 34):
+                break
+            if now >= heartbeat:
+                stream.send(ch.pack(READY if ready else WAIT))
+                heartbeat = now+.25
+            packet = stream.recv(.004)
+            if packet:
+                decoded = ch.unpack(packet)
+                if not decoded:
+                    break
+                kind, pcm = decoded
+                last = now
+                if kind == STOP:
+                    break
+                if ready and kind == EVENT and pcm[:1] == b'R':
+                    try:
+                        events.send(pcm)
+                    except BlockingIOError:
+                        pass
+                if ready and kind == EVENT and pcm[:1] == b'V':
+                    tracker.feed(pcm, now)
+                if ready and kind == PCM:
+                    n = child.stdin.write(pcm)
+                    if n == FRAME:
+                        uplink += 1
+                    elif n:
+                        raise BrokenPipeError('Partial PCM write')
+                    else:
+                        discarded += 1
+            if ready:
+                for _ in range(4):
+                    try:
+                        event = events.recv(FRAME+1)
+                    except BlockingIOError:
+                        break
+                    if len(event) == FRAME and event[:1] in (b'U', b'A', b'E', b'T'):
+                        if event[:1] == b'U':
+                            cut = audio.user_speech(time.monotonic())
+                            if cut:
+                                print('Interruption removed_ms=%d' % (cut*20), flush=True)
+                        stream.send(ch.pack(EVENT, event))
+            block = child.stdout.read(16*FRAME)
+            if block == b'':
+                break
+            if block:
+                if not ready:
+                    ready = True
+                    stream.send(ch.pack(READY))
+                    print('Live ready', flush=True)
+                audio.feed(block, time.monotonic())
+            frame = audio.take(time.monotonic())
+            if frame is not None:
+                stream.send(ch.pack(PCM, frame))
+                downlink += 1
+            result = tracker.poll(time.monotonic())
+            if result:
+                stream.send(ch.pack(EVENT, result))
+    finally:
+        tracker.close()
+        try:
+            stream.send(ch.pack(STOP))
+        except OSError:
+            pass
+        child.stdin.close()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        child.stdout.close()
+        print('Interruptions count=%d removed=%d refill=%d' %
+              (audio.interruptions, audio.removed, audio.refill), flush=True)
+        print('Playout clock_resets=%d max_late_ms=%d' %
+              (audio.resets, audio.max_late_ms), flush=True)
+        print('Playout peak=%d padded=%d reserve_ms=%d overflow=%d' %
+              (audio.peak, audio.pad, round(audio.RESERVE*audio.TICK*1000), audio.drop), flush=True)
+        print('Closed tx=%d rx=%d dropped=%d child=%d' %
+              (downlink, uplink, discarded, child.returncode), flush=True)
+
+
+def track_only(stream, channel):
+    """A paired vision connection can exchange only grayscale chunks and gaze."""
+    from vision import Tracker
+    tracker = Tracker()
+    try:
+        deadline = time.monotonic()+3
+        while time.monotonic() < deadline:
+            packet = stream.recv(.004 if tracker.work else .1)
+            now = time.monotonic()
+            if packet:
+                message = channel.unpack(packet)
+                if not message or message[0] != EVENT or message[1][:1] != b'V':
+                    return
+                tracker.feed(message[1], now)
+                deadline = now+3
+            result = tracker.poll(now)
+            if result:
+                stream.send(channel.pack(EVENT, result))
+    finally:
+        tracker.close()
+
+
+def serve(sock, device, secret, once=False):
+    command = [sys.executable, str(HERE/'host.py'), 'pipe', '--seconds', '3600']
+    sock.listen(2)
+    print('Listening', sock.getsockname(), flush=True)
+    while True:
+        conn, addr = sock.accept()
+        with conn:
+            if addr[0] != device:
+                continue
+            pairing = Pairing(secret)
+            channel = None
+            try:
+                stream = Stream(conn)
+                hello = stream.recv(3)
+                if not hello:
+                    continue
+                answer = pairing.receive(hello, addr, time.monotonic())
+                if not isinstance(answer, bytes):
+                    continue
+                stream.send(answer)
+                join = stream.recv(3)
+                if not join:
+                    continue
+                channel = pairing.receive(join, addr, time.monotonic())
+                if not isinstance(channel, Channel):
+                    continue
+                if pairing.vision_only:
+                    track_only(stream, channel)
+                elif pairing.signal_only:
+                    from broker import exchange
+                    exchange(stream, channel, EVENT)
+                else:
+                    call(stream, channel, command)
+            except OSError as exc:
+                print('Link closed', type(exc).__name__, flush=True)
+            finally:
+                if isinstance(channel, Channel):
+                    channel.close()
+                if pairing.pending:
+                    pairing.pending[-1].close()
+            if once:
+                return
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bind', required=True)
+    parser.add_argument('--device', required=True)
+    parser.add_argument('--port', default=45151, type=int)
+    parser.add_argument('--once', action='store_true')
+    args = parser.parse_args()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((args.bind, args.port))
+        serve(listener, args.device, key(), args.once)

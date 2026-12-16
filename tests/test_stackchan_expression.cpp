@@ -48,7 +48,7 @@ int main() {
   Expression e;
   for (unsigned i = 0; i < mood_count; ++i) {
     const std::string json = std::string(R"({"emotion":")") + palette[i].name +
-        R"(","gesture":"auto","duration_ms":4000,"intensity":0.8})";
+        R"(","gesture":"none","duration_ms":4000,"intensity":0.8})";
     assert(wire.find(palette[i].name) != std::string::npos);
     assert(parse_expression(json.c_str(), e));
     assert(e.mood == Mood(i) && e.intensity == 80 && e.duration == 4000);
@@ -57,10 +57,23 @@ int main() {
     assert(state.valid(3898) && !state.valid(3899));
     assert(state.mood == Mood(i) && state.intensity == 80);
   }
-  assert(natural_gesture(Mood::Happy) == Gesture::Nod);
-  assert(natural_gesture(Mood::Shy) == Gesture::Bow);
-  assert(natural_gesture(Mood::Curious) == Gesture::Glance);
-  assert(natural_gesture(Mood::Sad) == Gesture::None);
+  assert(!chat_active.load());
+  assert(can_react(true, false, false));
+  assert(!can_react(false, false, false));
+  assert(!can_react(true, true, false));
+  assert(!can_react(true, false, true));
+  struct Choice { const char *name; Gesture gesture; };
+  const Choice choices[] = {
+      {"nod", Gesture::Nod}, {"shake", Gesture::Shake}, {"bow", Gesture::Bow},
+      {"glance_left", Gesture::Left}, {"glance_right", Gesture::Right},
+      {"ponder", Gesture::Ponder}, {"lift", Gesture::Lift}};
+  for (auto choice : choices) {
+    const std::string json = std::string(R"({"emotion":"Calm","gesture":")") +
+        choice.name + R"(","duration_ms":4000,"intensity":0.8})";
+    assert(wire.find(choice.name) != std::string::npos);
+    assert(parse_expression(json.c_str(), e) && e.gesture == choice.gesture);
+  }
+  assert(!parse_expression(R"({"emotion":"Happy","gesture":"auto","duration_ms":4000,"intensity":1})", e));
   assert(parse_expression(R"({"emotion":"Calm","gesture":"shake","duration_ms":1000,"intensity":0})", e));
   assert(e.gesture == Gesture::Shake);
   assert(parse_expression(R"({"emotion":"Happy","gesture":"none","duration_ms":8000,"intensity":1})", e));
@@ -89,9 +102,16 @@ int main() {
 
   const int low[] = {20, 20}, high[] = {1000, 1000};
   const Point rest{432, 706};
-  for (auto action : {Gesture::Nod, Gesture::Bow, Gesture::Shake, Gesture::Glance}) {
+  assert(!gesture_path(Gesture::None, rest, 435, 661, low, high).count);
+  for (auto choice : choices) {
+    const auto action = choice.gesture;
     auto path = gesture_path(action, rest, 435, 661, low, high);
     assert(path.count == (action == Gesture::Shake ? 3u : 2u));
+    auto first = path.points[0];
+    if (action == Gesture::Left) assert(first.yaw > rest.yaw);
+    if (action == Gesture::Right) assert(first.yaw < rest.yaw);
+    if (action == Gesture::Ponder) assert(first.pitch > rest.pitch && first.yaw > rest.yaw);
+    if (action == Gesture::Lift) assert(first.pitch > rest.pitch && first.yaw == rest.yaw);
     for (int y = 306; y <= 564; ++y) {
       for (int p = 692; p <= 854; ++p) {
         path = gesture_path(action, {y, p}, 435, 661, low, high);
@@ -111,5 +131,5 @@ int main() {
   assert(!gesture_path(Gesture::Nod, {435, 693}, 435, 661, low, high).count);
   assert(!gesture_path(Gesture::Shake, {563, 706}, 435, 661, low, high).count);
   const int restricted[] = {445, 850};
-  assert(!gesture_path(Gesture::Glance, rest, 435, 661, low, restricted).count);
+  assert(!gesture_path(Gesture::Left, rest, 435, 661, low, restricted).count);
 }

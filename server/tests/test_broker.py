@@ -1,0 +1,137 @@
+import json
+import socket
+import threading
+import os
+import pytest
+
+import broker
+import lan
+
+TRANSPORT = dict(type='webrtc', sdp='v=0\r\n'+'a'*3200)
+RESPONSES = dict(model='gpt-6-luna', instructions='test', tools=[
+    dict(type='function',name=n) for n in ('set_expression','get_head_pose')])
+OFFER = dict(session=dict(model='gpt-live-1.1',instructions='你好',
+             delegation=dict(type='responses', responses=RESPONSES)), transport=TRANSPORT)
+ANSWER = dict(session=dict(id='s',client_secret='redacted'), transport=TRANSPORT,extra='private')
+
+
+def test_paired_exchange(monkeypatch):
+    import hybrid_check
+    secret = os.urandom(32)
+    monkeypatch.setattr(lan,'key',lambda:secret)
+    def create(body):
+        doc = json.loads(body)
+        assert doc['transport']==TRANSPORT
+        assert doc['session']['model']=='gpt-live-1.1'
+        return json.dumps(ANSWER).encode()
+    actual = broker.exchange
+    monkeypatch.setattr(broker,'exchange',lambda s,c,k:actual(s,c,k,create))
+    reply = hybrid_check.via_pairing(json.dumps(OFFER).encode())
+    assert json.loads(reply)==dict(session=dict(id='s'),transport=TRANSPORT)
+
+
+@pytest.mark.parametrize('size',[1,955,956,957,16384])
+def test_records(size):
+    secret = os.urandom(32)
+    nonce = os.urandom(32)
+    client,server = (lan.Channel(secret,nonce,side) for side in (0,1))
+    a,b = socket.socketpair()
+    try:
+        with a,b:
+            data = os.urandom(size)
+            def send():
+                a.settimeout(2)
+                for record in broker.records(b'O',data):
+                    a.sendall(client.pack(lan.EVENT,record))
+            writer = threading.Thread(target=send)
+            writer.start()
+            assert broker.read_document(lan.Stream(b),server,lan.EVENT,b'O',1)==data
+            writer.join(2)
+            assert not writer.is_alive()
+    finally:
+        client.close()
+        server.close()
+
+
+def test_reject_bad_offer():
+    for session in [dict(OFFER['session'],model='other'),
+                    dict(OFFER['session'],delegation={'type':'client','responses':RESPONSES})]:
+        with pytest.raises(ValueError):
+            broker.checked_offer(json.dumps(dict(OFFER,session=session)).encode())
+    with pytest.raises(ValueError):
+        list(broker.records(b'O',bytes(16385)))
+
+
+def test_fragments_out_of_order():
+    class Channel:
+        def unpack(self,record):
+            return lan.EVENT,record
+    class Stream:
+        def recv(self,timeout):
+            return list(broker.records(b'O',bytes(1000)))[1]
+    with pytest.raises(ValueError):
+        broker.read_document(Stream(),Channel(),lan.EVENT,b'O',1)
+
+
+@pytest.mark.parametrize('name', ['set_tracking', 'set_actions', 'set_expression'])
+def test_hybrid_tool_policy(name):
+    responses = dict(RESPONSES, tools=RESPONSES['tools'] + [dict(type='function', name=name)])
+    session = dict(OFFER['session'], delegation=dict(type='responses', responses=responses))
+    body = json.dumps(dict(OFFER, session=session)).encode()
+    if name == 'set_tracking':
+        broker.checked_offer(body)
+    else:
+        with pytest.raises(ValueError):
+            broker.checked_offer(body)
+
+
+@pytest.mark.parametrize('batch_size', [1, 3])
+def test_paired_vision_only(batch_size):
+    secret = os.urandom(32)
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        worker = threading.Thread(target=lan.serve,
+                                  args=(listener, '127.0.0.1', secret, True), daemon=True)
+        worker.start()
+        with socket.create_connection(listener.getsockname(), timeout=3) as sock:
+            stream = lan.Stream(sock)
+            nonce = os.urandom(16)
+            stream.send(lan.sign(secret, b'H'+nonce))
+            challenge = stream.recv(2)
+            assert lan.valid(secret, challenge, b'A'+nonce, 65)
+            ch = lan.Channel(secret, challenge[1:33], False)
+            try:
+                stream.send(ch.pack(lan.VISION))
+                records = [ch.pack(lan.EVENT, (b'Vtest'+bytes([part])).ljust(960, b'\0'))
+                           for part in range(21)]
+                for start in range(0, len(records), batch_size):
+                    stream.send(b''.join(records[start:start+batch_size]))
+                reply = stream.recv(2)
+                assert reply and ch.unpack(reply) == (lan.EVENT, b'Gtest'.ljust(960, b'\0'))
+                stream.send(ch.pack(lan.PCM, bytes(960)))
+                with pytest.raises(ConnectionError):
+                    stream.recv(1)
+            finally:
+                ch.close()
+        worker.join(2)
+        assert not worker.is_alive()
+
+
+def test_hybrid_motion_and_full_profiles():
+    motion = [dict(type='function', name=name) for name in sorted(broker.MOTION)]
+    photo = dict(type='function', name='capture_photo')
+    search = dict(type='web_search')
+    full = [photo, *motion, search]
+    for tools in (motion, full):
+        responses = dict(RESPONSES, tools=tools)
+        session = dict(OFFER['session'], delegation=dict(type='responses', responses=responses))
+        config = json.loads(broker.checked_offer(json.dumps(dict(OFFER, session=session)).encode()))
+        delegated = config['session']['delegation']['responses']
+        assert delegated['tools'] == tools
+        assert delegated['parallel_tool_calls'] is False
+    for invalid in (motion+[photo], motion+[search], full+[search], full+[photo],
+                    motion+[photo, dict(search, extra=True)], motion+[photo, dict(type='other')],
+                    motion+[photo, dict(type='function', name='web_search')],
+                    full+[dict(type='function', name='drive')], [None], [], None):
+        assert not broker.valid_tools(invalid)

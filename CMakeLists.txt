@@ -167,3 +167,17 @@ target_include_directories(stackchan_lights_tests PRIVATE examples/stackchan/mai
 target_compile_features(stackchan_lights_tests PRIVATE cxx_std_17)
 target_compile_options(stackchan_lights_tests PRIVATE -Wall -Wextra -Werror -Wpedantic -UNDEBUG)
 add_test(NAME stackchan_lights COMMAND stackchan_lights_tests)
+
+add_executable(stackchan_interaction_tests tests/test_stackchan_interaction.cpp)
+target_include_directories(stackchan_interaction_tests PRIVATE examples/stackchan_hybrid/main examples/stackchan/main components/live_esp32)
+target_link_libraries(stackchan_interaction_tests PRIVATE live)
+target_compile_features(stackchan_interaction_tests PRIVATE cxx_std_17)
+target_compile_definitions(stackchan_interaction_tests PRIVATE STACKCHAN_FACE=1)
+target_compile_options(stackchan_interaction_tests PRIVATE -Wall -Wextra -Werror -Wpedantic -UNDEBUG)
+add_test(NAME stackchan_interaction COMMAND stackchan_interaction_tests)
+
+add_executable(stackchan_hybrid_tests tests/test_stackchan_hybrid.cpp)
+target_include_directories(stackchan_hybrid_tests PRIVATE examples/stackchan_hybrid/main examples/stackchan_terminal/main protocol)
+target_compile_features(stackchan_hybrid_tests PRIVATE cxx_std_17)
+target_compile_options(stackchan_hybrid_tests PRIVATE -Wall -Wextra -Werror -Wpedantic -UNDEBUG)
+add_test(NAME stackchan_hybrid COMMAND stackchan_hybrid_tests)

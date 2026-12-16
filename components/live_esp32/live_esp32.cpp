@@ -816,15 +816,7 @@ esp_transport_handle_t take_preconnection() {
   return live_https::wrap(tls);
 }
 
-bool signal() {
-  message("Creating Live session");
-  std::vector<char> body(LIVE_MAX_JSON_BYTES + 1),
-      answer(LIVE_MAX_JSON_BYTES + 1), sdp(LIVE_MAX_SDP_BYTES + 1);
-  if (live_session_offer(session, offer.c_str(), body.data(), body.size()) !=
-      LIVE_OK) {
-    error("Could not serialize SDP");
-    return false;
-  }
+int https_offer(const std::vector<char> &body, std::vector<char> &answer) {
   esp_http_client_config_t http{};
   http.url = "https://api.openai.com/v1/live/sessions";
   http.crt_bundle_attach = esp_crt_bundle_attach;
@@ -843,14 +835,14 @@ bool signal() {
   if (stop) {
     if (warm_transport)
       esp_transport_destroy(warm_transport);
-    return false;
+    return -1;
   }
   esp_http_client_handle_t client = esp_http_client_init(&http);
   if (!client) {
     if (warm_transport)
       esp_transport_destroy(warm_transport);
     error("HTTP allocation failed");
-    return false;
+    return -1;
   }
   std::string bearer = "Bearer ";
   bearer += config.api_key;
@@ -927,9 +919,37 @@ bool signal() {
     snprintf(message_text, sizeof(message_text),
              "Live request failed (HTTP %d)", code);
     error(message_text);
+    return -1;
+  }
+  return total;
+}
+
+bool signal() {
+  message("Creating Live session");
+  std::vector<char> body(LIVE_MAX_JSON_BYTES + 1),
+      answer(LIVE_MAX_JSON_BYTES + 1), sdp(LIVE_MAX_SDP_BYTES + 1);
+  if (live_session_offer(session, offer.c_str(), body.data(), body.size()) !=
+      LIVE_OK) {
+    error("Could not serialize SDP");
     return false;
   }
-  if (live_session_answer(session, code, answer.data(), total, sdp.data(),
+  size_t total = 0;
+  if (config.create_session) {
+    auto cancelled = []() { return stop.load() || failed.load(); };
+    const auto result = config.create_session(config.context, body.data(),
+        strlen(body.data()), answer.data(), LIVE_MAX_JSON_BYTES, &total, cancelled);
+    if (cancelled()) return false;
+    if (result != ESP_OK || !total || total > LIVE_MAX_JSON_BYTES) {
+      error("Live session relay failed");
+      return false;
+    }
+    mark_startup(LIVE_STARTUP_RESPONSE_BODY);
+  } else {
+    const int bytes = https_offer(body, answer);
+    if (bytes < 0) return false;
+    total = size_t(bytes);
+  }
+  if (live_session_answer(session, 201, answer.data(), total, sdp.data(),
                           sdp.size()) != LIVE_OK) {
     error("Invalid Live session answer");
     return false;
@@ -1566,7 +1586,8 @@ void control(void *) {
 } // namespace
 
 esp_err_t live_esp32_init(const live_esp32_config_t *cfg) {
-  if (!cfg || !cfg->api_key || !*cfg->api_key || !cfg->model ||
+  if (!cfg || bool(cfg->create_session) == bool(cfg->api_key && *cfg->api_key) ||
+      !cfg->model ||
       !cfg->audio_open || !cfg->audio_close || !cfg->read || !cfg->write)
     return ESP_ERR_INVALID_ARG;
   if ((cfg->capture_photo || cfg->execute_tool) &&

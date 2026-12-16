@@ -7,7 +7,9 @@
 #include "CameraEncoding.hpp"
 #include "bsp/m5stack_core_s3.h"
 #include "esp_heap_caps.h"
+#if !defined(STACKCHAN_TERMINAL) || defined(STACKCHAN_HYBRID)
 #include "esp_jpeg_enc.h"
+#endif
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_video_device.h"
@@ -141,7 +143,13 @@ esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *)) {
       consume(camera.frames[buffer.index]);
       // Drain the queued frame. After a slow inference or head movement,
       // wait an extra frame before sampling again.
+#ifdef STACKCHAN_HYBRID
+      // A normal remote round trip often exceeds 120 ms. Drain the stale
+      // queued frame once, reserving the extra skip for long stalls.
+      skip = esp_timer_get_time() - start >= 400000 ? 2 : 1;
+#else
       skip = esp_timer_get_time() - start >= 120000 ? 2 : 1;
+#endif
     }
     if (ioctl(camera.fd, VIDIOC_QBUF, &buffer))
       return ESP_FAIL;
@@ -150,6 +158,7 @@ esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *)) {
 }
 #endif
 
+#if !defined(STACKCHAN_TERMINAL) || defined(STACKCHAN_HYBRID)
 esp_err_t capture_photo(void *, uint8_t *jpeg, size_t capacity,
                         size_t *length) {
   if (!jpeg || !length || capacity > INT_MAX)
@@ -255,4 +264,5 @@ esp_err_t capture_photo(void *, uint8_t *jpeg, size_t capacity,
   }
   return result;
 }
+#endif
 } // namespace board

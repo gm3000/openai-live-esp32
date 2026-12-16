@@ -2,6 +2,9 @@
 // Hardware protocol adapted from M5Stack StackChan-BSP and FTServo (MIT).
 // See third_party/stackchan/ for notices and the pinned source reference.
 #include "Motion.hpp"
+#ifdef STACKCHAN_HYBRID
+#include "Interaction.hpp"
+#endif
 #include "Tracking.hpp"
 #include "Lights.hpp"
 #include "MotionPolicy.hpp"
@@ -288,14 +291,14 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
       snprintf(out, cap, "Invalid expression parameters.");
       return ESP_ERR_INVALID_ARG;
     }
-    if (cancelled(context) || cancel_epoch.load() != epoch) {
+    if (!face::chat_active.load() || cancelled(context) || cancel_epoch.load() != epoch) {
       snprintf(out, cap, "Expression cancelled.");
       return ESP_ERR_INVALID_STATE;
     }
     face::pending.store(face::pack(request));
-    ESP_LOGI(TAG, "Expression=%s intensity=%u duration_ms=%u",
+    ESP_LOGI(TAG, "Expression=%s intensity=%u duration_ms=%u gesture=%u",
              face::palette[unsigned(request.mood)].name, request.intensity,
-             request.duration);
+             request.duration, unsigned(request.gesture));
     gesture = request.gesture;
     if (gesture == face::Gesture::None || !face::gestures_enabled.load()) {
       snprintf(out, cap, "Expression accepted. %s",
@@ -322,6 +325,12 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
              "10..60; center/pose take {}.");
     return ESP_ERR_INVALID_ARG;
   }
+#ifdef STACKCHAN_HYBRID
+  if (!query && !hybrid::motion_allowed(face::chat_active, face::gestures_enabled)) {
+    snprintf(out, cap, "actions_disabled or conversation inactive");
+    return ESP_ERR_INVALID_STATE;
+  }
+#endif
   if (!bus_lock || xSemaphoreTake(bus_lock, follow ? 0 : pdMS_TO_TICKS(180)) != pdTRUE) {
     snprintf(out, cap, "%s", bus_lock ? "controller_busy" : "controller_unavailable");
     return ESP_ERR_INVALID_STATE;
@@ -330,8 +339,12 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     ~Unlock() { xSemaphoreGive(bus_lock); }
   } unlock;
   auto stopped = [&] {
+#ifdef STACKCHAN_HYBRID
+    if (!query && !hybrid::motion_allowed(face::chat_active, face::gestures_enabled))
+      return true;
+#endif
     return cancelled(context) || cancel_epoch.load() != epoch ||
-           (acting && !face::gestures_enabled.load());
+           (acting && (!face::chat_active.load() || !face::gestures_enabled.load()));
   };
   if (!ready || stopped()) {
     snprintf(out, cap, "%s", ready ? "request_cancelled" : "controller_unavailable");
@@ -339,7 +352,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   }
   static face::Cooldown cooldown;
   const auto now = esp_timer_get_time();
-  if (acting && !cooldown.reserve(now)) {
+  if (acting && cooldown.remaining_seconds(now)) {
     snprintf(out, cap, "Expression accepted. Gesture skipped: gesture_rate_limit retry_after_s=%u",
              cooldown.remaining_seconds(now));
     ESP_LOGI(TAG, "%s", out);
@@ -399,6 +412,10 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     snprintf(out, cap, "Requested move exceeds the bounded motion duration.");
     return ESP_ERR_INVALID_ARG;
   }
+  if (acting) {
+    // A rejected path does not consume the gesture interval.
+    cooldown.reserve(esp_timer_get_time());
+  }
   bool settle_timeout = false;
   bool ok = !stopped() && position(1, start_y) && !stopped() &&
             position(2, start_p) && !stopped() && torque(1, true) &&
@@ -444,8 +461,8 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   ok = ok && released;
   ESP_LOGI(
       TAG,
-      "Move gesture=%u final_raw=%d,%d actual=%.2f,%.2f elapsed_ms=%lld ok=%d cancelled=%d",
-      unsigned(gesture), path.points[path.count - 1].yaw,
+      "Move gesture=%u temperature_c=%d,%d final_raw=%d,%d actual=%.2f,%.2f elapsed_ms=%lld ok=%d cancelled=%d",
+      unsigned(gesture), yaw.temperature, pitch.temperature, path.points[path.count - 1].yaw,
       path.points[path.count - 1].pitch, degrees(yaw.position, yaw_zero),
       degrees(pitch.position, pitch_zero),
       (esp_timer_get_time() - began) / 1000, ok, was_cancelled);
@@ -461,9 +478,12 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     ESP_LOGE(TAG, "%s", out);
     return was_cancelled ? ESP_ERR_INVALID_STATE : ESP_FAIL;
   }
-  if (acting)
+  if (acting) {
+#ifdef STACKCHAN_FACE
+    tracking::yield_head();
+#endif
     snprintf(out, cap, "Expression accepted. Gesture sequence completed, torque released.");
-  else
+  } else
     report(out, cap, yaw, pitch);
   return ESP_OK;
 }
@@ -486,6 +506,12 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
       snprintf(out, cap, "Request cancelled.");
       return ESP_ERR_INVALID_STATE;
     }
+#ifdef STACKCHAN_HYBRID
+    if (enabled && !face::chat_active.load()) {
+      snprintf(out, cap, "Conversation inactive.");
+      return ESP_ERR_INVALID_STATE;
+    }
+#endif
     if (control == face::Control::Actions) {
       if (enabled && !ready.load()) {
         snprintf(out, cap, "Motor controller unavailable.");
@@ -497,6 +523,10 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
         snprintf(out, cap, "Tracking unavailable.");
         return ESP_ERR_INVALID_STATE;
       }
+#ifdef STACKCHAN_HYBRID
+      // A spoken tracking request always starts with eyes only.
+      if (enabled) face::gestures_enabled = false;
+#endif
       tracking::enable(enabled);
     }
     snprintf(out, cap, "{\"actions_enabled\":%s,\"tracking_enabled\":%s}",
@@ -509,7 +539,7 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
 #endif
   const auto result = perform(nullptr, name, arguments, out, cap, cancelled, context);
 #ifdef STACKCHAN_FACE
-  if (name && strcmp(name, "get_head_pose"))
+  if (name && strcmp(name, "get_head_pose") && strcmp(name, "set_expression"))
     tracking::yield_head();
 #endif
   return result;

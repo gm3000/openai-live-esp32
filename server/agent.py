@@ -1,0 +1,60 @@
+"""Manage the paired terminal listener in the current macOS login session."""
+import argparse
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parent
+LABEL = 'local.stackchan.voice'
+DOMAIN = f'gui/{os.getuid()}'
+TARGET = f'{DOMAIN}/{LABEL}'
+PLIST = Path.home()/'Library/LaunchAgents'/f'{LABEL}.plist'
+
+
+def config():
+    return dict(Label=LABEL, RunAtLoad=True, KeepAlive=True, ThrottleInterval=15,
+                WorkingDirectory=str(ROOT), EnvironmentVariables={'PYTHONUTF8': '1'},
+                ProgramArguments=[str(ROOT/'.venv/bin/python'), '-u', str(ROOT/'lan.py'),
+                                  '--bind', '192.168.0.120', '--port', '45151',
+                                  '--device', '192.168.0.231'],
+                StandardOutPath=str(ROOT/'listener.log'),
+                StandardErrorPath=str(ROOT/'listener.log'), Umask=0o077)
+
+
+def loaded():
+    return subprocess.run(['launchctl', 'print', TARGET], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def main(action):
+    os.umask(0o077)
+    if action == 'status':
+        print('loaded' if loaded() else 'not loaded')
+        return
+    if PLIST.is_symlink() or (PLIST.exists() and plistlib.loads(PLIST.read_bytes()) != config()):
+        raise SystemExit('Unexpected existing LaunchAgent. Check configuration.')
+    if loaded():
+        if not PLIST.exists():
+            raise SystemExit('Unexpected running job')
+        subprocess.run(['launchctl', 'bootout', TARGET], check=True)
+        for _ in range(50):
+            if not loaded():
+                break
+            time.sleep(.1)
+    if action == 'uninstall':
+        PLIST.unlink(missing_ok=True)
+        return
+    PLIST.parent.mkdir(parents=True, exist_ok=True)
+    if not PLIST.exists():
+        with PLIST.open('xb') as out:
+            plistlib.dump(config(), out)
+    subprocess.run(['plutil', '-lint', str(PLIST)], check=True)
+    subprocess.run(['launchctl', 'bootstrap', DOMAIN, str(PLIST)], check=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['install', 'status', 'uninstall'])
+    main(parser.parse_args().action)

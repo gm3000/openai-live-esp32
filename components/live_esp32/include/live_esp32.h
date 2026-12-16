@@ -68,6 +68,12 @@ typedef struct {
    * and WebRTC stay connected. Zero timeout enables first wake only. */
   bool wake_on_speech;
   unsigned idle_timeout_s;
+  /* Optional authenticated signaling relay. Supply this instead of api_key.
+   * Called once on the control task. Return only a successful Live answer,
+   * set its byte count, and poll cancelled while waiting for the relay. */
+  esp_err_t (*create_session)(void *context, const char *offer, size_t length,
+                              char *answer, size_t capacity, size_t *received,
+                              bool (*cancelled)());
 } live_esp32_config_t;
 typedef enum {
   LIVE_STARTUP_CONTROL,

@@ -1,11 +1,18 @@
 #include "Tracking.hpp"
+#ifdef STACKCHAN_HYBRID
+#include "HybridPolicy.hpp"
+#endif
 #include "ExpressionTool.hpp"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
+#ifdef STACKCHAN_TERMINAL
+#include "RemoteVision.hpp"
+#else
 #include "human_face_detect.hpp"
+#endif
 #include "live_esp32.h"
 
 namespace stackchan::tracking {
@@ -24,6 +31,9 @@ bool running() {
     return false;
   live_esp32_status_t s{};
   live_esp32_status(&s);
+#ifdef STACKCHAN_TERMINAL
+  if (!s.active || !s.webrtc_connected || s.standby) return false;
+#endif
   return !s.photo_busy && !s.tool_busy && !s.muted && (!s.busy || s.active);
 }
 bool cancelled(void *) {
@@ -33,7 +43,11 @@ void clear() {
   locked = false;
   gaze = 0;
 }
+#ifdef STACKCHAN_TERMINAL
+unsigned timeouts;
+#else
 ModelCache<HumanFaceDetect> cache;
+#endif
 bool pressure;
 Memory memory() {
   return {heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -52,19 +66,40 @@ void consume(uint8_t *data) {
     pressure = true;
     return;
   }
-  if (!pacing.sample(ms(), audio.active, audio.playout_rebuffers)) {
+  unsigned minimum_ms = 0;
+#ifdef STACKCHAN_HYBRID
+  minimum_ms = hybrid::interval_ms(hybrid::voice_load.load());
+#endif
+  if (!pacing.sample(ms(), audio.active, audio.playout_rebuffers, minimum_ms)) {
     ++skipped;
     return;
   }
+  int x = -1, y = -1;
+  const uint32_t began = ms();
+#ifdef STACKCHAN_TERMINAL
+  unsigned count = 0;
+  const bool ok = vision::detect(data, running, stream_epoch, x, y, count);
+  const auto now = ms();
+  if (!running()) return;
+  if (!ok || now - began >= 500) {
+    x = y = -1;
+    if (++timeouts >= 4) {
+      enable(false);
+      failed = true;
+      ESP_LOGW(TAG, "Mac detection unavailable, tracking disabled");
+      return;
+    }
+  } else {
+    timeouts = 0;
+  }
+#else
   // This memory belongs to the dequeued V4L2 buffer, only until we return.
   dl::image::img_t img{data, 320, 240, dl::image::DL_IMAGE_PIX_TYPE_RGB565BE};
-  const uint32_t began = ms();
   const auto &faces = cache.model->run(img);
   const auto now = ms();
   if (!running())
     return;
-  ++frames;
-  int x = -1, y = -1;
+  const unsigned count = faces.size();
   if (faces.size() == 1 && now - began < 600) {
     const auto &f = faces.front();
     const auto &b = f.box;
@@ -74,6 +109,8 @@ void consume(uint8_t *data) {
       y = (b[1] + b[3]) / 2;
     }
   }
+#endif
+  ++frames;
   auto target = filter.update(now, x, y, x >= 0);
   if (target.found) {
     ++hits;
@@ -85,7 +122,7 @@ void consume(uint8_t *data) {
   const bool changed = locked.exchange(target.found) != target.found;
   if (changed || now - last_report >= 5000) {
     ESP_LOGI(TAG, "locked=%d count=%u infer_ms=%u eyes=%d,%d stack_min=%u",
-             target.found, unsigned(faces.size()), unsigned(now - began),
+             target.found, count, unsigned(now - began),
              target.eyes.x, target.eyes.y, unsigned(uxTaskGetStackHighWaterMark(nullptr)));
     last_report = now;
   }
@@ -119,8 +156,10 @@ void task(void *) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(150));
     stream_epoch = epoch.load();
+#ifndef STACKCHAN_TERMINAL
     if (cache.expire(ms(), enabled.load()))
       report_memory("Model released", memory());
+#endif
     if (!running())
       continue;
     if (previous_epoch != stream_epoch) {
@@ -128,6 +167,12 @@ void task(void *) {
       previous_epoch = stream_epoch;
     }
     auto ram = memory();
+#ifdef STACKCHAN_TERMINAL
+    timeouts = 0;
+    if (!ram.can_stream()) {
+      waiting = true;
+      report_memory("Camera waiting", ram);
+#else
     if (!cache.model && ram.can_load(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM))) {
       waiting = true;
       report_memory("Loading model", ram);
@@ -143,6 +188,7 @@ void task(void *) {
     if (!cache.model || !ram.can_stream()) {
       waiting = true;
       report_memory(cache.model ? "Camera waiting" : "Model waiting", ram);
+#endif
       if (++waits >= 10 && running()) {
         enable(false);
         failed = true;
@@ -189,6 +235,9 @@ void yield_head() {
   hold_until.store(ms() + 8000);
 }
 void enable(bool on) {
+#ifdef STACKCHAN_TERMINAL
+  if (on && !face::chat_active.load()) return;
+#endif
   const bool next = on && available.load();
   if (enabled.exchange(next) == next)
     return;

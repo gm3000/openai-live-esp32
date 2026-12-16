@@ -1,4 +1,7 @@
 #include "FaceView.hpp"
+#ifdef STACKCHAN_HYBRID
+#include "HybridPolicy.hpp"
+#endif
 #include "Tracking.hpp"
 #include "StandaloneWifi.hpp"
 #include "Battery.hpp"
@@ -24,7 +27,6 @@ bool live_visible, starting_live, lost_live;
 AgentIcon session_state = AgentIcon::Ready;
 EyeIcon eye_state = EyeIcon::Closed;
 Animation anim;
-Emotion emotion;
 Override model;
 lv_obj_t *gesture_text, *camera_button, *camera_text;
 lv_obj_t *charge_text, *meter, *fill, *toggle, *network, *indicators, *handle;
@@ -65,7 +67,7 @@ void update_battery() {
 bool turning_off;
 lv_obj_t *arches[2], *tear, *mark, *round_lip;
 bool preview, busy, held, resting;
-uint32_t preview_start, rest_start, generation;
+uint32_t preview_start, rest_start;
 Mood shown = Mood::Calm;
 bool active, connecting, standby, tool, full, visible, was_final;
 uint32_t ended_at, last_revision;
@@ -130,8 +132,16 @@ void gesture(lv_event_t *e) {
   if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
     held = false;
     lv_indev_get_point(input, &down);
+#ifdef STACKCHAN_TERMINAL
+    if (!full && busy && in_stop_target(down.x, down.y)) {
+      held = true;
+      live_esp32_stop();
+      ESP_LOGI("Face", "stop source=agent_press");
+    }
+#endif
     return;
   }
+  if (held) return;
   if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) {
     lv_point_t point;
     lv_indev_get_point(input, &point);
@@ -170,7 +180,9 @@ void gesture(lv_event_t *e) {
     if (full)
       tracking::enable(false);
     ESP_LOGI("Face", "full captions=%d", full);
-  } else if (dx < 14 && dy < 14) {
+    return;
+  }
+  if (dx < 14 && dy < 14) {
     if (!full && busy && in_stop_target(down.x, down.y) && in_stop_target(up.x, up.y)) {
       tracking::enable(false);
       live_esp32_stop();
@@ -179,7 +191,7 @@ void gesture(lv_event_t *e) {
     if (preview) {
       preview = false;
       lv_label_set_text(badge, "");
-    } else
+    } else if (!busy)
       anim.react(ms());
     rest_start = ms();
   }
@@ -205,17 +217,10 @@ Mood expression(uint32_t now) {
     preview = false;
     lv_label_set_text(badge, "");
   }
+  if (active && !standby)
+    return model.valid(now) ? model.mood : Mood::Calm;
   if (now < anim.smile_until)
     return Mood::Happy;
-  if (active) {
-    if (model.valid(now))
-      return model.mood;
-    const Mood mood = emotion.get(now);
-    if (mood != Mood::Calm)
-      return mood;
-    if (anim.mode == Mode::Thinking)
-      return Mood::Thinking;
-  }
   if (tracking::enabled && tracking::locked)
     return Mood::Calm;
   if (resting && now - rest_start >= 90000)
@@ -267,13 +272,16 @@ void frame(lv_timer_t *) {
   const auto energy = speaker.take();
   const auto now = ms();
   anim.tick(now, energy, active, connecting, standby, tool, esp_random());
+#ifdef STACKCHAN_HYBRID
+  hybrid::speaking.store(anim.mode == Mode::Speaking);
+#endif
   const auto incoming = pending.exchange(0);
-  if (active)
+  if (chat_active.load())
     model.accept(incoming, now);
   else
     model = {};
   const Mood mood = expression(now);
-  const bool directed = active && model.valid(now) && now >= anim.smile_until;
+  const bool directed = chat_active.load() && model.valid(now);
   const unsigned strength = directed ? model.intensity : 100;
   lighting.store(unsigned(mood) | (preview ? preview_bit : 0) |
                      (directed ? (strength + 1) << 9 : 0),
@@ -473,24 +481,6 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   ESP_ERROR_CHECK(lv_timer_create(frame, 33, nullptr) ? ESP_OK : ESP_ERR_NO_MEM);
 }
 
-void observe(const live_transcript_t &snapshot) {
-  if (generation != snapshot.generation) {
-    generation = snapshot.generation;
-    emotion = {};
-  }
-  // The display may coalesce user and assistant deltas between refreshes.
-  // Apply the user's newest block first so an overlapping reply cannot win.
-  for (auto speaker_id : {LIVE_SPEAKER_USER, LIVE_SPEAKER_ASSISTANT}) {
-    for (unsigned i = snapshot.count; i > 0; --i) {
-      const auto &block = snapshot.blocks[i - 1];
-      if (block.speaker == speaker_id) {
-        emotion.observe(ms(), speaker_id == LIVE_SPEAKER_USER, block.id, block.text);
-        break;
-      }
-    }
-  }
-}
-
 void caption(const char *line, lv_color_t color) {
   if (strcmp(line, lv_label_get_text(subtitle)))
     lv_label_set_text(subtitle, line);
@@ -535,7 +525,9 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   update_battery();
   if (active && !s.active) {
     tracking::enable(false);
-    emotion = {};
+  }
+  chat_active.store(can_react(live, s.standby, s.muted));
+  if (!chat_active.load()) {
     model = {};
     pending.store(0);
   }
@@ -595,7 +587,13 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
     lv_obj_set_style_text_color(network, signal, 0);
   }
   show(touch, available);
+#ifdef STACKCHAN_TERMINAL
+  show(toggle, available && !full && busy);
+  show(camera_button, available && !full && live);
+  show(tracking_icon, live);
+#else
   show(camera_button, available && !full && !s.photo_busy);
+#endif
   const bool actions = gestures_enabled.load();
   if (strcmp(lv_label_get_text(gesture_text), motion_name(actions))) {
     lv_label_set_text(gesture_text, motion_name(actions));

@@ -48,6 +48,18 @@ int main() {
   assert(!cache.expire(28999, false));
   assert(cache.expire(29000, false) && releases == 2);
 
+  AudioPacing adaptive;
+  assert(adaptive.sample(0, true, 0, 320));
+  assert(!adaptive.sample(319, true, 0, 320));
+  assert(adaptive.sample(320, true, 0, 320));
+  assert(!adaptive.sample(640, true, 0, 500));
+  assert(adaptive.sample(820, true, 0, 500));
+  assert(adaptive.sample(900, true, 0, 0));
+  assert(!adaptive.sample(1220, true, 1, 320));
+  assert(adaptive.sample(1400, true, 1, 320));
+  assert(!adaptive.sample(1720, true, 1, 320));
+  assert(adaptive.sample(4220, true, 1, 320));
+
   AudioPacing pacing;
   assert(pacing.sample(0, true, 4));
   assert(pacing.sample(200, true, 4));

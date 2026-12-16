@@ -152,7 +152,7 @@ struct Animation {
       target = int(random % 19) - 9;
       glance_at = now + 1100 + random % 2300;
     }
-    const bool thinking = mode == Mode::Thinking || mode == Mode::Connecting;
+    const bool thinking = mode == Mode::Connecting;
     const int x = thinking ? 8 : active && !standby ? 0 : target;
     gaze += std::clamp(x - gaze, -2, 2);
     lift += std::clamp((thinking ? -8 : 0) - lift, -2, 2);

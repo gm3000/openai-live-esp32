@@ -3,25 +3,16 @@
 #include "MotionPolicy.hpp"
 
 namespace stackchan::face {
-enum class Gesture { None, Nod, Shake, Bow, Glance };
+enum class Gesture { None, Nod, Shake, Bow, Left, Right, Ponder, Lift };
 struct Expression {
   Mood mood = Mood::Calm;
   Gesture gesture = Gesture::None;
   unsigned duration = 0, intensity = 0;
 };
 
-inline Gesture natural_gesture(Mood mood) {
-  switch (mood) {
-  case Mood::Happy:
-  case Mood::Laugh:
-    return Gesture::Nod;
-  case Mood::Shy:
-    return Gesture::Bow;
-  case Mood::Curious:
-    return Gesture::Glance;
-  default:
-    return Gesture::None;
-  }
+inline std::atomic<bool> chat_active{false};
+constexpr bool can_react(bool live, bool standby, bool muted) {
+  return live && !standby && !muted;
 }
 
 inline bool parse_expression(const char *json, Expression &out) {
@@ -47,8 +38,16 @@ inline bool parse_expression(const char *json, Expression &out) {
     request.duration = unsigned(d->valueint);
     request.intensity = unsigned(std::lround(i->valuedouble * 100));
     const std::string_view action(g->valuestring);
-    if (action == "auto")
-      request.gesture = natural_gesture(request.mood);
+    if (action == "bow")
+      request.gesture = Gesture::Bow;
+    else if (action == "glance_left")
+      request.gesture = Gesture::Left;
+    else if (action == "glance_right")
+      request.gesture = Gesture::Right;
+    else if (action == "ponder")
+      request.gesture = Gesture::Ponder;
+    else if (action == "lift")
+      request.gesture = Gesture::Lift;
     else if (action == "nod")
       request.gesture = Gesture::Nod;
     else if (action == "shake")
@@ -126,8 +125,12 @@ inline Path gesture_path(Gesture g, Point start, int y0, int p0,
   if (g == Gesture::Shake) {
     path.points[path.count++] = {y + 19, p};
     path.points[path.count++] = {y - 19, p};
-  } else if (g == Gesture::Glance) {
-    path.points[path.count++] = {y + 22, p};
+  } else if (g == Gesture::Left || g == Gesture::Right) {
+    path.points[path.count++] = {y + (g == Gesture::Left ? 22 : -22), p};
+  } else if (g == Gesture::Ponder) {
+    path.points[path.count++] = {y + 16, p + 10};
+  } else if (g == Gesture::Lift) {
+    path.points[path.count++] = {y, p + 15};
   } else {
     const int down = std::min(g == Gesture::Bow ? 16 : 13,
                               p - std::max(low[1], raw(PITCH_MIN, p0)));
