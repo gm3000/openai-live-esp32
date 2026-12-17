@@ -144,6 +144,7 @@ void report(char *out, size_t cap, const Feedback &yaw, const Feedback &pitch) {
 }
 } // namespace
 void cancel_motion() {
+  face::nod_ticket.cancel();
   ++cancel_epoch;
 #ifdef STACKCHAN_FACE
   tracking::enable(false);
@@ -278,7 +279,7 @@ void init() {
 
 static esp_err_t perform(const tracking::Offset *follow, const char *name, const char *arguments,
                        char *out, size_t cap, bool (*cancelled)(void *),
-                       void *context) {
+                       void *context, bool listening_nod = false) {
   if (!out || cap < 128 || !name || !arguments || !cancelled)
     return ESP_ERR_INVALID_ARG;
   out[0] = 0;
@@ -286,7 +287,11 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   face::Gesture gesture = face::Gesture::None;
   unsigned amplitude = 100, hold_ms = 0;
 #ifdef STACKCHAN_FACE
-  if (!strcmp(name, "set_expression")) {
+  if (listening_nod) {
+    gesture = face::Gesture::MicroNod;
+    amplitude = 40;
+    hold_ms = 2000;
+  } else if (!strcmp(name, "set_expression")) {
     face::Expression request;
     if (!face::parse_expression(arguments, request)) {
       snprintf(out, cap, "Invalid expression parameters.");
@@ -296,13 +301,26 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
       snprintf(out, cap, "Expression cancelled.");
       return ESP_ERR_INVALID_STATE;
     }
+    const bool nod = request.gesture == face::Gesture::ListenNod;
+    // Retire the old face before publishing the next motion permission.
+    face::pending.store(0);
+    const unsigned ticket = face::nod_ticket.arm(nod && request.intensity &&
+        face::gestures_enabled.load() && tracking::available.load() && ready.load());
+    face::armed_nod = ticket;
+    if (nod && !ticket) request.gesture = face::Gesture::ListenNext;
     face::pending.store(face::pack(request));
+#ifdef STACKCHAN_HYBRID
+    ESP_LOGI(TAG, "Plan gaze=%u next=%s next_gaze=%u carry_s=%u",
+             unsigned(request.gaze), face::palette[unsigned(request.next)].name,
+             unsigned(request.next_gaze), face::tails[request.tail]);
+#endif
     ESP_LOGI(TAG, "Expression=%s intensity=%u duration_ms=%u gesture=%u",
              face::palette[unsigned(request.mood)].name, request.intensity,
              request.duration, unsigned(request.gesture));
-    if (request.gesture == face::Gesture::ListenNext) {
+    if (face::delayed(request.gesture)) {
       ++face::planned;
-      snprintf(out, cap, "Silent face queued for next user turn. No movement or spoken confirmation.");
+      snprintf(out, cap, "%s", ticket ? "Silent face and conditional micro nod queued once. No spoken confirmation." :
+               "Silent face queued for next user turn. No movement or spoken confirmation.");
       return ESP_OK;
     }
     gesture = request.gesture;
@@ -317,6 +335,19 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
                                               : "Gesture skipped: actions_disabled.");
       return ESP_OK;
     }
+#ifdef STACKCHAN_HYBRID
+    // Give the eyes a short lead. Do not hold the motor bus during this time.
+    if (request.gaze != face::Gaze::Auto) {
+      for (int i = 0; i < 6; ++i) {
+        if (!face::chat_active || !face::gestures_enabled || cancelled(context) ||
+            cancel_epoch.load() != epoch) {
+          snprintf(out, cap, "Gesture cancelled before starting.");
+          return ESP_ERR_INVALID_STATE;
+        }
+        vTaskDelay(pdMS_TO_TICKS(40));
+      }
+    }
+#endif
   }
 #endif
   const bool acting = gesture != face::Gesture::None;
@@ -545,6 +576,7 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
                        char *out, size_t cap, bool (*cancelled)(void *),
                        void *context) {
 #ifdef STACKCHAN_FACE
+  face::nod_ticket.cancel();
   // These controls must not wait for the motor bus or issue a pose command.
   const auto control = face::control_request(name);
   if (control != face::Control::Neither) {
@@ -602,6 +634,23 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
 }
 
 #ifdef STACKCHAN_FACE
+#ifdef STACKCHAN_HYBRID
+void tracking::listen_nod(unsigned id) {
+  auto stop = [](void *p) {
+    if (face::nod_ticket.generation.load() != *static_cast<unsigned *>(p) ||
+        !face::chat_active.load() || !face::gestures_enabled.load()) return true;
+    live_esp32_status_t s{};
+    live_esp32_status(&s);
+    return !s.active || !s.webrtc_connected || s.standby || s.muted ||
+           s.tool_busy || s.photo_busy;
+  };
+  if (stop(&id)) return;
+  char result[256]{};
+  tracking::Pause pause;
+  perform(nullptr, "listen_nod", "{}", result, sizeof(result), stop, &id, true);
+  ESP_LOGI(TAG, "Listening nod: %s", result);
+}
+#endif
 esp_err_t tracking::move(Offset step, bool (*cancelled)(void *), void *context) {
   char result[256]{};
   return perform(&step, "local_follow", "{}", result, sizeof(result), cancelled,

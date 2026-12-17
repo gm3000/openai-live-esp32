@@ -62,7 +62,9 @@ void report_memory(const char *phase, Memory m) {
   ESP_LOGI(TAG, "%s internal=%u dma_largest=%u psram=%u", phase,
            unsigned(m.internal), unsigned(m.dma_block), unsigned(m.psram));
 }
-bool stream_running() { return !pressure && running(); }
+bool stream_running() {
+  return !pressure && !face::nod_ticket.queued.load() && running();
+}
 void consume(uint8_t *data) {
   live_esp32_status_t audio{};
   live_esp32_status(&audio);
@@ -184,6 +186,12 @@ void task(void *) {
   uint32_t previous_epoch = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(150));
+#ifdef STACKCHAN_HYBRID
+    if (const auto id = face::nod_ticket.take(ms())) {
+      if (!hybrid::speaking && hybrid::voice_load == hybrid::Load::Normal)
+        listen_nod(id);
+    }
+#endif
     stream_epoch = epoch.load();
 #ifndef STACKCHAN_TERMINAL
     if (cache.expire(ms(), enabled.load()))

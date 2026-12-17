@@ -69,7 +69,7 @@ extern "C" void app_main() {
     board::view_init("StackChan");
     board::wifi_init();
     ESP_ERROR_CHECK(stackchan::init_console());
-    ESP_LOGI(TAG,"StackChan V0.9.3.3 natural interaction ready");
+    ESP_LOGI(TAG,"StackChan V0.10.3 natural interaction ready");
     char line[80];
     size_t used = 0;
     int64_t next = 0;

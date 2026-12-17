@@ -110,6 +110,80 @@ int main() {
   listen.queue(queued,100);
   assert(!listen.update(300,true,true,false));
   assert(!listen.update(700,true,false,true) && !listen.value);
+#ifdef STACKCHAN_HYBRID
+  const std::string plan = R"({"emotion":"Thinking","gesture":"none","intensity":0.8,"duration_ms":4000,"gaze":"up_left","then_emotion":"Happy","then_gaze":"focus","carry_s":30})";
+  assert(parse_expression(plan.c_str(), e));
+  Override sequence;
+  constexpr uint32_t origin = UINT32_MAX - 2200;
+  sequence.accept(pack(e),origin);
+  assert(sequence.direction(origin+1999)==Gaze::UpLeft);
+  assert(sequence.phase(origin+1999)==Mood::Thinking);
+  assert(sequence.phase(origin+2000)==Mood::Happy);
+  assert(sequence.direction(origin+2000)==Gaze::Focus);
+  assert(sequence.direction(origin+4000)==Gaze::Auto);
+  assert(sequence.strength(origin+3999)==80);
+  assert(sequence.strength(origin+4000)==30);
+  assert(sequence.strength(origin+19000)==15);
+  assert(!sequence.strength(origin+34000) && !sequence.valid(origin+34000));
+  for (auto wrong : {"up_left_extra", "Up_Left", "motor"}) {
+    auto invalid = plan;
+    invalid.replace(invalid.find("up_left"),7,wrong);
+    assert(!parse_expression(invalid.c_str(), e));
+  }
+  for (auto wrong : {"-1","31","15.5","null","true"}) {
+    auto invalid = plan;
+    invalid.replace(invalid.rfind("30"),2,wrong);
+    assert(!parse_expression(invalid.c_str(), e));
+  }
+  assert(!parse_expression((plan.substr(0,plan.size()-1)+R"(,"gaze":"center"})").c_str(),e));
+  for (unsigned g=0; g<8; ++g) {
+    const auto aim = direct(Gaze(g),{1,2},{-7,6});
+    assert(std::abs(aim.x)<=16 && std::abs(aim.y)<=10);
+    if (g==unsigned(Gaze::Focus)) assert(aim.x==-7 && aim.y==6);
+    if (g==unsigned(Gaze::Center)) assert(!aim.x && !aim.y);
+    if (g==unsigned(Gaze::UpLeft)) assert(aim.x>0 && aim.y<0);
+    for (unsigned tail=0; tail<4; ++tail) {
+      Expression both{Mood::Sleep, Gesture::LookBackRight, 8000, 100, Gaze(g), Gaze(7-g), Mood::Shy, tail};
+      sequence.accept(pack(both),100);
+      assert(sequence.gesture == both.gesture && sequence.duration==8000 && sequence.intensity==100);
+      assert(sequence.direction(100)==both.gaze && sequence.direction(4100)==both.next_gaze);
+      assert(sequence.phase(100)==both.mood && sequence.phase(4100)==both.next);
+      assert(sequence.fade==tails[tail]*1000);
+    }
+  }
+  auto preselect = plan;
+  preselect.replace(preselect.find("none"),4,"listen_nod");
+  assert(parse_expression(preselect.c_str(),e) && !e.tail);
+  assert(e.gesture==Gesture::ListenNod);
+  NodTicket gate_nod;
+  assert(!gate_nod.arm(false));
+  auto id = gate_nod.arm(true);
+  listen.queue(pack(e),10,id);
+  assert(!listen.update(20,true,true,false));
+  assert(!listen.update(900,true,true,false));
+  assert(listen.ticket==id && listen.update(1530,true,true,false)==pack(e));
+  assert(!listen.update(2000,true,true,false));
+  gate_nod.signal(id,1530);
+  assert(gate_nod.take(1650)==id && !gate_nod.take(1651));
+  id=gate_nod.arm(true);
+  gate_nod.cancel();
+  gate_nod.signal(id,2000);
+  assert(!gate_nod.take(2001));
+  id=gate_nod.arm(true);
+  gate_nod.signal(id,UINT32_MAX-200);
+  assert(!gate_nod.take(300));
+  listen.queue(pack(e),0,id);
+  assert(!listen.update(200,true,true,false));
+  assert(!listen.update(1800,true,true,false) && !listen.ticket);
+  listen.queue(pack(e),0,id);
+  listen.queue(queued,100);
+  assert(!listen.ticket);
+  assert(wire.find("listen_nod")!=std::string::npos);
+  assert(wire.find("then_gaze")!=std::string::npos);
+#else
+  assert(wire.find("then_gaze")==std::string::npos);
+  assert(!parse_expression(R"({"emotion":"Calm","gesture":"listen_nod","duration_ms":4000,"intensity":1})",e));
+#endif
   constexpr auto gentle = smile_eyes(Mood::Happy, 30, 100);
   constexpr auto full = smile_eyes(Mood::Happy, 90, 100);
   static_assert(gentle.opacity == 255 && full.opacity == 255);

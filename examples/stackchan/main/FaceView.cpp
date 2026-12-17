@@ -115,8 +115,10 @@ void camera_switch(lv_event_t *event) {
 
 void gesture_switch(lv_event_t *event) {
   const bool pressed = lv_event_get_code(event) == LV_EVENT_PRESSED;
-  if (pressed)
+  if (pressed) {
     turning_off = gestures_enabled.exchange(false);
+    nod_ticket.cancel();
+  }
   if (pressed && !turning_off)
     return;
   if (!pressed && turning_off)
@@ -219,7 +221,7 @@ Mood expression(uint32_t now) {
     lv_label_set_text(badge, "");
   }
   if (active && !standby)
-    return model.valid(now) ? model.mood : Mood::Calm;
+    return model.valid(now) ? model.phase(now) : Mood::Calm;
   if (now < anim.smile_until)
     return Mood::Happy;
   if (tracking::enabled && tracking::locked)
@@ -276,21 +278,22 @@ void frame(lv_timer_t *) {
 #ifdef STACKCHAN_HYBRID
   hybrid::speaking.store(anim.mode == Mode::Speaking);
 #endif
+  const auto ticket = armed_nod.load();
   const auto incoming = pending.exchange(0);
   if (!chat_active.load()) {
     model = {};
     listening = {};
   } else if (incoming) {
-    listening.queue(incoming, now);
+    listening.queue(incoming, now, ticket == armed_nod.load() ? ticket : 0);
     if (!listening.value) model.accept(incoming, now);
   }
-  if (model.gesture == Gesture::ListenNext && anim.mode == Mode::Speaking)
+  if (delayed(model.gesture) && anim.mode == Mode::Speaking)
     model = {};
   const Mood target = expression(now);
   const bool directed = chat_active.load() && model.valid(now);
   static Blend blend;
   const bool live_face = chat_active.load() && !preview;
-  blend.step(now, target, directed ? model.intensity : 0, live_face);
+  blend.step(now, target, directed ? model.strength(now) : 0, live_face);
   const Mood mood = live_face ? (blend.amount ? blend.mood : Mood::Calm) : target;
   const unsigned strength = live_face ? blend.amount : 100;
   const auto mix = [strength](int rest, int goal) { return Blend::mix(rest, goal, strength); };
@@ -336,9 +339,13 @@ void frame(lv_timer_t *) {
   static int dx = 0, dy = 0;
   const int speed = following ? 4 : 2;
   const int glance = directed ? lead(model.gesture, now-model.start, model.intensity) : 0;
-  dx += std::clamp((glance ? glance : following ? gaze.x : anim.gaze) - dx, -speed, speed);
-  dy += std::clamp((following ? gaze.y : anim.lift) - dy, -speed, speed);
-  const int lift = mix(dy, thinking ? -8 : shy || sad ? 6 : dy);
+  const Gaze direction = directed ? model.direction(now) : Gaze::Auto;
+  const EyeTarget focus = following ? EyeTarget{gaze.x, gaze.y} : EyeTarget{};
+  const auto aim = direct(direction, {glance ? glance : following ? gaze.x : anim.gaze,
+                                      following ? gaze.y : anim.lift}, focus);
+  dx += std::clamp(aim.x - dx, -speed, speed);
+  dy += std::clamp(aim.y - dy, -speed, speed);
+  const int lift = direction == Gaze::Auto ? mix(dy, thinking ? -8 : shy || sad ? 6 : dy) : dy;
   const auto arch = smile_eyes(mood, strength, anim.openness);
   static SmileEyes previous_arch{};
   for (int i = 0; i < 2; ++i) {
@@ -558,6 +565,8 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   if (!chat_active.load()) {
     model = {};
     pending.store(0);
+    listening = {};
+    if (armed_nod.exchange(0)) nod_ticket.cancel();
   }
   const bool quiet = (!busy && online) || s.standby;
   if (quiet && (!resting || (tracking::enabled && tracking::locked)))
@@ -571,9 +580,16 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   const bool user = delta && s.transcript_speaker == LIVE_SPEAKER_USER;
   if (user) anim.user_words(now);
   const bool output = (delta && !user) || anim.mode == Mode::Speaking;
+  static uint32_t last_user = 0;
+  if (user) last_user = now;
+  if (output && nod_ticket.queued.load()) nod_ticket.cancel();
+  if (delayed(model.gesture) && (output || now - last_user > 1300))
+    model = {};
+  const auto ticket = listening.ticket;
   const auto feedback = listening.update(now, chat_active.load(), user, output);
   if (feedback && !tool && !pending.load()) {
     model.accept(feedback, now);
+    if (ticket && gestures_enabled.load()) nod_ticket.signal(ticket, now);
     ++displayed;
     ESP_LOGI("Face", "Silent listening expression=%s", palette[unsigned(model.mood)].name);
   }

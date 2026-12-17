@@ -18,6 +18,9 @@ struct Pause {
 };
 void init();
 void yield_head();
+#ifdef STACKCHAN_HYBRID
+void listen_nod(unsigned id);
+#endif
 void enable(bool on);
 Offset eyes();
 void status();

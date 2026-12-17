@@ -13,12 +13,16 @@ from hybrid_check import via_pairing
 from sideband import Observer, Budget
 
 
-def probe(template=None):
+def probe(template=None, sequence=False):
+    if sequence and not template:
+        raise ValueError('Sequence probe requires a firmware offer')
     speech = media.synth('请安静听我讲完不要插话，我今天特别开心，因为我和几个好朋友一起准备了三个月的比赛，我们每天早上六点起床跑步训练，'
                          '然后一起去上班，下班又一起练习，一直到昨天终于参加比赛，而且我们最后真的拿到了第一名，'
                          '我到现在都特别激动，我想知道你觉得最值得高兴的是什么呢？')
     if template:
         speech = media.synth('请先调用表情工具，选一个好奇的倾听表情，在下一轮听我讲故事时安静展示，只回答准备好了。')
+    if sequence:
+        speech = media.synth('请调用表情工具预先安排下轮倾听。听我讲故事时，先好奇地看左上方，再开心地看着我。持续六秒，不动头。只回答准备好了。')
     while speech and max(array.array('h', speech[-1])) < 150:
         speech.pop()
     if not speech:
@@ -91,7 +95,15 @@ def probe(template=None):
                     if sub['type']=='response.output_item.done' and sub['item']['type']=='function_call':
                         name = sub['item']['name']
                         if name=='set_expression':
-                            prepared = json.loads(sub['item']['arguments']).get('gesture')=='listen_next'
+                            args = json.loads(sub['item']['arguments'])
+                            prepared = args.get('gesture') == 'listen_next'
+                            if sequence:
+                                expected = dict(emotion='Curious', gaze='up_left',
+                                                then_emotion='Happy', then_gaze='focus',
+                                                duration_ms=6000, carry_s=0)
+                                misses = [k for k,v in expected.items() if args.get(k) != v]
+                                print('sequence mismatches', misses, flush=True)
+                                prepared &= not misses
                             print('queued by model',prepared,flush=True)
                 if started and speech and name=='voice' and 'overlap' not in seen:
                     seen.add('overlap')
@@ -133,5 +145,6 @@ if __name__=='__main__':
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('--offer', type=argparse.FileType('r'))
+    parser.add_argument('--sequence', action='store_true')
     args = parser.parse_args()
-    probe(json.load(args.offer) if args.offer else None)
+    probe(json.load(args.offer) if args.offer else None, args.sequence)

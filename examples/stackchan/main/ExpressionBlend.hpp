@@ -3,15 +3,31 @@
 #include "ExpressionTool.hpp"
 
 namespace stackchan::face {
-// One model-selected face. No local word matching or motion authority.
+struct EyeTarget { int x, y; };
+constexpr EyeTarget direct(Gaze gaze, EyeTarget natural, EyeTarget focus) {
+  switch (gaze) {
+  case Gaze::Focus: return focus;
+  case Gaze::Center: return {};
+  case Gaze::Left: return {16, 0};
+  case Gaze::Right: return {-16, 0};
+  case Gaze::UpLeft: return {14, -10};
+  case Gaze::UpRight: return {-14, -10};
+  case Gaze::Down: return {0, 10};
+  default: return natural;
+  }
+}
+
+// User transcript timing gates a single preselected cue, never its content.
 struct Listening {
-  unsigned value = 0;
+  unsigned value = 0, ticket = 0;
   uint32_t armed = 0, first = 0, last = 0;
   bool hearing = false;
 
-  void queue(unsigned packed, uint32_t now) {
+  void queue(unsigned packed, uint32_t now, unsigned id = 0) {
     *this = {};
-    if (((packed >> 4) & 15) != unsigned(Gesture::ListenNext)) return;
+    const auto g = Gesture((packed >> 4) & 15);
+    if (!delayed(g)) return;
+    if (g == Gesture::ListenNod) ticket = id;
     value = packed;
     armed = now;
   }
@@ -25,7 +41,7 @@ struct Listening {
     if (!hearing) first = now;
     hearing = true;
     last = now;
-    if (now-first < 650) return 0;
+    if (now-first < (ticket ? 1500u : 650u)) return 0;
     const unsigned face = value;
     *this = {};
     return face;

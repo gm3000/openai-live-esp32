@@ -1,3 +1,5 @@
+[V0.10.3 眼神、两段反应与倾听点头](REACTIONS.md)
+
 [V0.9.3 自然交互、倾听反馈与动作验证](NATURAL.md)
 
 [V0.8.4 无线监控、弱网恢复与灰度 JPEG](WIRELESS.md) · [V0.8.0 基准记录](BENCHMARK.md)

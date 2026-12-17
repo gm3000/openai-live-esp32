@@ -3,11 +3,19 @@
 #include "MotionPolicy.hpp"
 
 namespace stackchan::face {
-enum class Gesture { None, Nod, Shake, Bow, Left, Right, Ponder, Lift, MicroNod, LookBackLeft, LookBackRight, ListenNext };
+enum class Gesture { None, Nod, Shake, Bow, Left, Right, Ponder, Lift, MicroNod, LookBackLeft, LookBackRight, ListenNext, ListenNod };
+constexpr bool delayed(Gesture g) {
+  return g == Gesture::ListenNext || g == Gesture::ListenNod;
+}
+enum class Gaze { Auto, Focus, Center, Left, Right, UpLeft, UpRight, Down };
+constexpr unsigned tails[] = {0, 15, 30, 60};
 struct Expression {
   Mood mood = Mood::Calm;
   Gesture gesture = Gesture::None;
   unsigned duration = 0, intensity = 0;
+  Gaze gaze = Gaze::Auto, next_gaze = Gaze::Auto;
+  Mood next = Mood::Calm;
+  unsigned tail = 0;
 };
 
 inline std::atomic<bool> chat_active{false};
@@ -23,7 +31,12 @@ inline bool parse_expression(const char *json, Expression &out) {
   const auto *g = cJSON_GetObjectItemCaseSensitive(root, "gesture");
   const auto *d = cJSON_GetObjectItemCaseSensitive(root, "duration_ms");
   const auto *i = cJSON_GetObjectItemCaseSensitive(root, "intensity");
-  bool ok = cJSON_IsObject(root) && cJSON_GetArraySize(root) == 4 &&
+  const int fields = cJSON_GetArraySize(root);
+  bool extended = false;
+#ifdef STACKCHAN_HYBRID
+  extended = fields == 8;
+#endif
+  bool ok = cJSON_IsObject(root) && (fields == 4 || extended) &&
             cJSON_IsString(m) && cJSON_IsString(g) &&
             cJSON_IsNumber(d) && d->valuedouble >= 1000 &&
             d->valuedouble <= 8000 && d->valuedouble == d->valueint &&
@@ -60,8 +73,34 @@ inline bool parse_expression(const char *json, Expression &out) {
       request.gesture = Gesture::LookBackRight;
     else if (action == "listen_next")
       request.gesture = Gesture::ListenNext;
+    else if (extended && action == "listen_nod")
+      request.gesture = Gesture::ListenNod;
     else if (action != "none")
       ok = false;
+  }
+  request.next = request.mood;
+  if (ok && extended) {
+    auto parse_gaze = [&](const char *key, Gaze &target) {
+      const auto *v = cJSON_GetObjectItemCaseSensitive(root, key);
+      if (!cJSON_IsString(v)) return false;
+      constexpr const char *names[] = {"auto","focus","center","left","right","up_left","up_right","down"};
+      for (unsigned n = 0; n < 8; ++n)
+        if (!strcmp(v->valuestring, names[n])) { target = Gaze(n); return true; }
+      return false;
+    };
+    const auto *next = cJSON_GetObjectItemCaseSensitive(root, "then_emotion");
+    const auto *carry = cJSON_GetObjectItemCaseSensitive(root, "carry_s");
+    unsigned n = 0, t = 0;
+    if (cJSON_IsString(next))
+      while (n < mood_count && strcmp(next->valuestring, palette[n].name)) ++n;
+    if (cJSON_IsNumber(carry))
+      while (t < 4 && carry->valuedouble != tails[t]) ++t;
+    ok = cJSON_IsString(next) && n < mood_count && cJSON_IsNumber(carry) && t < 4 &&
+         parse_gaze("gaze", request.gaze) && parse_gaze("then_gaze", request.next_gaze);
+    if (ok) {
+      request.next = Mood(n);
+      request.tail = delayed(request.gesture) ? 0 : t;
+    }
   }
   cJSON_Delete(root);
   if (ok)
@@ -73,6 +112,28 @@ inline bool parse_expression(const char *json, Expression &out) {
 inline std::atomic<unsigned> pending{0};
 inline std::atomic<unsigned> planned{0}, displayed{0}, movements{0};
 inline std::atomic<bool> gestures_enabled{false};
+// A scheduled nod must have uninterrupted permission from planning to execution.
+// The GUI signals the existing tracking worker; it never operates a servo.
+struct NodTicket {
+  std::atomic<unsigned> generation{0}, queued{0}, issued{0};
+  void cancel() { ++generation; queued = 0; }
+  unsigned arm(bool enabled) {
+    const unsigned id = generation.fetch_add(1) + 1;
+    queued = 0;
+    return enabled ? id : 0;
+  }
+  void signal(unsigned id, unsigned now) {
+    if (!id || generation.load() != id) return;
+    issued = now;
+    queued = id;
+  }
+  unsigned take(unsigned now) {
+    const unsigned id = queued.exchange(0);
+    return generation.load() == id && now - issued.load() < 500 ? id : 0;
+  }
+};
+inline NodTicket nod_ticket;
+inline std::atomic<unsigned> armed_nod{0};
 enum class Control { Neither, Actions, Tracking };
 inline Control control_request(const char *name) {
   if (name && !strcmp(name, "set_actions"))
@@ -96,9 +157,20 @@ inline bool parse_enabled(const char *json, bool &enabled) {
 }
 
 inline unsigned pack(const Expression &e) {
+#ifdef STACKCHAN_HYBRID
+  // One atomic word: mood 4, gesture 4, strength 7, quarter seconds minus one 5,
+  // gaze 3, second mood 4, second gaze 3, fade preset 2.
+  return unsigned(e.mood) | (unsigned(e.gesture) << 4) | (e.intensity << 8) |
+         (((e.duration + 125) / 250 - 1) << 15) | (unsigned(e.gaze) << 20) |
+         (unsigned(e.next) << 23) | (unsigned(e.next_gaze) << 27) | (e.tail << 30);
+#else
   return (e.duration << 16) | (e.intensity << 8) | (unsigned(e.gesture) << 4) | unsigned(e.mood);
+#endif
 }
 struct Override {
+  Gaze gaze = Gaze::Auto, next_gaze = Gaze::Auto;
+  Mood next = Mood::Calm;
+  unsigned fade = 0;
   unsigned start = 0, duration = 0, intensity = 0;
   Mood mood = Mood::Calm;
   Gesture gesture = Gesture::None;
@@ -106,12 +178,33 @@ struct Override {
     if (!value)
       return;
     start = now;
+#ifdef STACKCHAN_HYBRID
+    duration = (((value >> 15) & 31) + 1) * 250;
+    intensity = (value >> 8) & 127;
+    gaze = Gaze((value >> 20) & 7);
+    next = Mood((value >> 23) & 15);
+    next_gaze = Gaze((value >> 27) & 7);
+    fade = tails[value >> 30] * 1000;
+#else
     duration = value >> 16;
     intensity = (value >> 8) & 255;
+    next = Mood(value & 15);
+#endif
     mood = Mood(value & 15);
     gesture = Gesture((value >> 4) & 15);
   }
-  bool valid(unsigned now) const { return now - start < duration; }
+  bool valid(unsigned now) const { return now - start < duration + fade; }
+  Mood phase(unsigned now) const { return now - start < duration / 2 ? mood : next; }
+  Gaze direction(unsigned now) const {
+    if (now - start >= duration) return Gaze::Auto;
+    return now - start < duration / 2 ? gaze : next_gaze;
+  }
+  unsigned strength(unsigned now) const {
+    const unsigned elapsed = now - start;
+    if (elapsed < duration) return intensity;
+    if (!valid(now) || !fade) return 0;
+    return std::min(30u, intensity / 2) * (duration + fade - elapsed) / fade;
+  }
 };
 
 // Raw servo units, relative to measured feedback. Never clamp an unsafe
@@ -141,7 +234,7 @@ inline Path gesture_path(Gesture g, Point start, int y0, int p0,
            p.yaw >= low[0] && p.yaw <= high[0] &&
            p.pitch >= low[1] && p.pitch <= high[1];
   };
-  if (g == Gesture::None || g == Gesture::ListenNext || !strength || strength > 100 || !inside(start))
+  if (g == Gesture::None || delayed(g) || !strength || strength > 100 || !inside(start))
     return {};
   const int y = start.yaw, p = start.pitch;
   const auto amplitude = [strength](int max) {
