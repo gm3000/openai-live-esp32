@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "HybridPolicy.hpp"
+#include "../examples/stackchan/main/TrackingPolicy.hpp"
 #include "ViewConsent.hpp"
 #include "RemoteVision.hpp"
 #include <cassert>
@@ -96,13 +97,21 @@ int main() {
     assert(gain.apply(INT16_MAX,false) == INT16_MAX);
 
     VoiceMonitor voice;
-    static_assert(recovery_interval(true,6400,400,true) == 720);
-    static_assert(recovery_interval(true,60,UINT32_MAX-30,true) == 720);
-    static_assert(recovery_interval(true,6401,400,true) == 1200);
-    static_assert(recovery_interval(false,150,100,true) == 0);
-    static_assert(recovery_interval(true,150,0,true) == 1200);
-    static_assert(recovery_interval(true,150,100,false) == 0);
-    static_assert(recovery_interval(true,9000,0,false) == 0);
+    static_assert(recovery_interval(false,true) == 0);
+    static_assert(recovery_interval(true,false) == 0);
+    constexpr auto interval = recovery_interval(true,true);
+    static_assert(interval >= 500 && interval < 900);
+    stackchan::tracking::AudioPacing pacing;
+    stackchan::tracking::Filter filter;
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned now = (interval + 65) * i;
+        assert(pacing.sample(now,true,i,interval));
+        auto target = filter.update(now,220,120,true);
+        assert(target.found == (i >= 1));
+        assert(target.step.moving() == (i >= 2));
+    }
+    assert(!filter.update(3000,220,120,true).found);
+    assert(!filter.update(3100,-1,-1,false).found);
     assert(!voice.flowing(0));
     assert(voice.update(0,true,false,10,1,1) == Load::Normal);
     assert(voice.update(50,true,true,13,1,1) == Load::Speaking);

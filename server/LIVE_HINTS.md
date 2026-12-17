@@ -15,13 +15,13 @@
 
 ## 验证和切换
 
-在已配置的 MacBook 仓库运行。仅从 v0183 切换到 v0184，需要近期设备空闲心跳。已经部署的版本目录不可直接覆盖。
+在已配置的 MacBook 仓库运行。当前脚本仅从 v0184 切换到 v0186，需要近期设备空闲心跳。已经部署的版本目录不可直接覆盖。
 
 ```sh
 (cd server && .venv/bin/python -m pytest tests -q)
 export STACKCHAN_SSH_TARGET=user@mini.local  # 替换为实际 SSH 目标
 bash server/deploy_console.sh --stage-only
-ssh "$STACKCHAN_SSH_TARGET" 'cd ~/.local/share/stackchan-host/v0184 && .venv/bin/python activate_console.py'
+ssh "$STACKCHAN_SSH_TARGET" 'cd ~/.local/share/stackchan-host/v0186 && .venv/bin/python activate_console.py'
 ```
 
 回退时在上面的 activate_console.py 后加 --rollback。服务测试 270 项通过，页面脚本通过 node --check。固件模板生成的会话配置为 12380 字节。两轮真实 Live 测试使用合成语音与虚构的原始描述，无摄像头或用户录音。首轮换物回答香蕉。第二轮回答玻璃杯、香蕉、玻璃杯，4 次注入均确认，未调用视觉工具。样本只验证 Live 使用文字上下文的能力，无法证明真机识别率、听感或实际延迟。
@@ -29,3 +29,9 @@ ssh "$STACKCHAN_SSH_TARGET" 'cd ~/.local/share/stackchan-host/v0184 && .venv/bin
 ## 2026-12-18 真机验收
 
 用户确认首次识物、换物追问和回忆上一件物品三次均答对，主观等待明显缩短。该通话发送 8 次原始场景文字，8 次收到确认，未记录本地视觉工具调用或 VIEW 传图。回执耗时 715–2459 毫秒，不能代表语音回答延迟。00:42:12 心跳确认通话与追踪均已关闭。通话累计重缓冲 62 次，音频稳定性需单独评估。
+
+## V0.18.6 动作提示
+
+沿用 V0.18.5 固件。Live 判断用户是在要求机器人现在点头或摇头，还是在描述、引用、否定或询问镜头中的动作。明确请求时委派一次 set_expression，区分 nod、micro_nod、shake 和下一轮的 listen_nod。静默动作仍需指定手势。保持工具自动选择，不按关键词触发，不隐式开动作，不自动重试。缩短视觉委派说明以保留会话空间。
+
+服务端 271 项测试通过。按固件模板构造的紧凑会话配置 12311 字节。Mac mini 两端口和空闲心跳已验证。用户确认真机可执行“点点头”“摇摇头”“不说话，轻轻点个头”三条自然口令，无需指定工具名。禁止动作的否定句尚未单独验证。

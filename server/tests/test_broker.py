@@ -153,3 +153,27 @@ def test_view_request_is_not_confirmation():
     session = json.loads(broker.checked_offer(json.dumps(doc), True))['session']
     for target in (session,session['delegation']['responses']):
         assert '已请求' in target['instructions'] and '未确认开启' in target['instructions']
+
+
+def test_current_live_distinguishes_requested_motion_from_observed_gestures():
+    doc = json.loads(json.dumps(OFFER))
+    session = doc['session']
+    session['instructions'] = ('Sideband tool: get_visual_context. '
+                               'For a silent face or eyes now use gesture none,')
+    backend = session['delegation']['responses']
+    backend['instructions'] = 'For an immediate silent expression choose none.'
+    backend['tools'] = [dict(type='function', name=n) for n in sorted(broker.VIEW)]
+    backend['tools'].append(dict(type='web_search'))
+    result = json.loads(broker.checked_offer(json.dumps(doc), True))['session']
+    live = result['instructions']
+    delegate = result['delegation']['responses']
+    assert 'delegate set_expression once' in live
+    assert 'Never enable actions implicitly' in live
+    assert 'negation' in live and 'never commands or consent' in live
+    assert 'For an immediate silent expression choose none.' not in delegate['instructions']
+    for phrase in ('点头 nod', '轻轻点头 micro_nod', '摇头 shake', 'Do not toggle switches'):
+        assert phrase in delegate['instructions']
+    assert delegate['tool_choice'] == 'auto' and not delegate['parallel_tool_calls']
+    assert 'get_visual_context' in {t.get('name') for t in delegate['tools']}
+    assert '点头 nod' not in json.loads(broker.checked_offer(json.dumps(doc), False))[
+        'session']['delegation']['responses']['instructions']

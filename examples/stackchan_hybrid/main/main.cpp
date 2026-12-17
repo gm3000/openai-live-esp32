@@ -135,7 +135,7 @@ extern "C" void app_main() {
     board::view_init("StackChan");
     board::wifi_init();
     ESP_ERROR_CHECK(stackchan::init_console());
-    ESP_LOGI(TAG,"StackChan V0.18.2 local visual QA ready");
+    ESP_LOGI(TAG,"StackChan V0.18.5 adaptive tracking ready");
     char line[80];
     size_t used = 0;
     int64_t next = 0;

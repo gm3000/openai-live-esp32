@@ -51,12 +51,10 @@ inline std::atomic<bool> speaking{false};
 inline std::atomic<Load> voice_load{Load::Normal};
 inline std::atomic<bool> receiving_audio{false};
 
-// Preserve a sparse LAN frame stream during sustained rebuffering, even if
-// delayed transcripts miss a question. Zero suspends capture. No motion here.
-constexpr unsigned recovery_interval(bool tracking, uint32_t now,
-                                     uint32_t last_user, bool receiving) {
-    if (!tracking || !receiving) return 0;
-    return last_user && now-last_user <= 6000 ? 720 : 1200;
+// Keep sparse samples within the face filter's 900 ms continuity window.
+// Suspend new frames while audio reception is actually stalled.
+constexpr unsigned recovery_interval(bool tracking, bool receiving) {
+    return tracking && receiving ? 600 : 0;
 }
 
 constexpr unsigned ReserveMs = 240;

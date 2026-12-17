@@ -84,11 +84,10 @@ void consume(uint8_t *data) {
 #ifdef STACKCHAN_HYBRID
   if (recovery.waiting(ms())) return;
   const auto load = hybrid::voice_load.load();
-  const bool recovery_frame = load == hybrid::Load::Recovering;
-  if (recovery_frame) {
-    if (locked.load()) clear();
-    minimum_ms = hybrid::recovery_interval(face::chat_active && enabled, ms(),
-        hybrid::view.user_at.load(), hybrid::receiving_audio.load());
+  if (load == hybrid::Load::Recovering) {
+    minimum_ms = hybrid::recovery_interval(face::chat_active && enabled,
+                                            hybrid::receiving_audio.load());
+    if (locked && ms() - last_seen.load() > 900) clear();
     if (!minimum_ms) return;
   } else {
     minimum_ms = hybrid::weak_link ? 500 :
@@ -163,7 +162,7 @@ void consume(uint8_t *data) {
 #endif
   ++frames;
 #ifdef STACKCHAN_HYBRID
-  if (recovery_frame || hybrid::voice_load == hybrid::Load::Recovering) {
+  if (hybrid::voice_load == hybrid::Load::Recovering && !hybrid::receiving_audio) {
     clear();
     filter = {};
     return;
