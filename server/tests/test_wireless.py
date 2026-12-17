@@ -1,0 +1,100 @@
+import socket
+import struct
+import subprocess
+import threading
+import zlib
+
+import lan
+import metrics
+import vision
+
+
+def fixture(tmp_path, width=320):
+    def chunk(tag, payload):
+        return struct.pack('>I', len(payload))+tag+payload+struct.pack('>I', zlib.crc32(tag+payload))
+    image = b''.join(b'\0'+bytes([y])*width for y in range(240))
+    png = (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>IIBBBBB',width,240,8,0,0,0,0))
+           +chunk(b'IDAT',zlib.compress(image))+chunk(b'IEND',b''))
+    path = tmp_path/'test.png'
+    path.write_bytes(png)
+    out = tmp_path/'test.jpg'
+    subprocess.run(['sips','-s','format','jpeg',str(path),'--out',str(out)],check=True)
+    return out.read_bytes()
+
+
+def packets(data):
+    return [(b'Jabcd'+bytes([i])+len(data).to_bytes(2,'big')+data[j:j+952]).ljust(960,b'\0')
+            for i,j in enumerate(range(0,len(data),952))]
+
+
+def test_qvga(tmp_path):
+    data = fixture(tmp_path)
+    image = vision.decode_jpeg(data)
+    assert len(image) == 76800 and image[0] < image[-1]
+    tracker = vision.Tracker(vision.detect_scene)
+    try:
+        for packet in packets(data):
+            tracker.feed(packet,1)
+        tracker.work[2].result(timeout=3)
+        assert tracker.poll(1.2)[:6] == b'Gabcd\0'
+        assert not vision.analyze(image,'hands')
+        assert not vision.analyze(image,'face')
+        for packet in packets(fixture(tmp_path,160)):
+            tracker.feed(packet,2)
+        tracker.pool.submit(lambda: None).result(timeout=2)
+        assert tracker.poll(2.1)[5] == 255
+    finally:
+        tracker.close()
+
+
+def test_mixed_frames():
+    t = vision.Tracker()
+    try:
+        data = packets(bytes(2000))
+        for part in (data[0],data[2],data[1],data[0],packets(bytes(1999))[1],
+                     data[0],b'V'+data[1][1:]):
+            t.feed(part,1)
+        assert not t.frames and not t.image
+    finally:
+        t.close()
+
+
+def test_paired_metrics(monkeypatch):
+    rows = []
+    monkeypatch.setattr(metrics,'record',lambda **fields: rows.append(fields))
+    fields = dict(attenuation=73,failures=1,failure_stage=2,frames=7)
+    payload = (b'T084'+metrics.FORMAT.pack(*(fields.get(k,0) for k in metrics.FIELDS))).ljust(960,b'\0')
+    assert not metrics.receive(payload[:-1]+b'x')
+    assert not metrics.receive(b'V'+payload[1:])
+    secret = bytes(range(32))
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1',0))
+        listener.listen()
+        worker = threading.Thread(target=lan.serve,args=(listener,'127.0.0.1',secret,True),daemon=True)
+        worker.start()
+        with socket.create_connection(listener.getsockname(),timeout=2) as sock:
+            stream = lan.Stream(sock)
+            stream.send(lan.sign(secret,b'H'+bytes(16)))
+            reply = stream.recv(2)
+            channel = lan.Channel(secret,reply[1:33],False)
+            try:
+                stream.send(channel.pack(lan.METRICS))
+                stream.send(channel.pack(lan.EVENT,payload))
+            finally:
+                channel.close()
+        worker.join(2)
+    assert len(rows)==1 and rows[0]['failure_stage']=='challenge'
+    assert rows[0]['rssi']==-73 and rows[0]['frames']==7
+
+
+def test_recent_rotated(tmp_path):
+    import json
+    from datetime import datetime
+    def put(name,ms,n):
+        (tmp_path/name).write_text(json.dumps(dict(time=datetime.now().astimezone().isoformat(),
+            event='sample',uptime_ms=ms,frames=n,wire_bytes=n*4905))+'\n')
+    put('metrics.jsonl.1',1000,5)
+    put('metrics.jsonl',3000,17)
+    assert list(metrics.recent(tmp_path,10))[-1]['fps']==6
+    put('metrics.jsonl',200,0)
+    assert 'fps' not in list(metrics.recent(tmp_path,10))[-1]

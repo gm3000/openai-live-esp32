@@ -1,7 +1,7 @@
 set(sc "../../stackchan/main")
 set(m5 "../../m5stack/main")
 set(core "../../../components/live_esp32/include")
-idf_component_register(SRCS "main.cpp" "Broker.cpp" "../../stackchan_terminal/main/RemoteVision.cpp" "${sc}/Tracking.cpp" "${m5}/Camera.cpp" "../../../protocol/lan.cpp"
+idf_component_register(SRCS "main.cpp" "CameraBench.cpp" "Broker.cpp" "../../stackchan_terminal/main/RemoteVision.cpp" "${sc}/Tracking.cpp" "${m5}/Camera.cpp" "../../../protocol/lan.cpp"
     "${sc}/Lights.cpp" "${sc}/Motion.cpp" "${sc}/AppSupport.cpp" "${sc}/Battery.cpp" "${sc}/FaceView.cpp"
     "${m5}/Audio.cpp" "${m5}/View.cpp" "../../common/StandaloneWifi.cpp"
     "../../common/fonts/live_font_16.c" "../../common/fonts/live_font_18.c"

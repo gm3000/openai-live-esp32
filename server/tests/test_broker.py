@@ -135,3 +135,11 @@ def test_hybrid_motion_and_full_profiles():
                     motion+[photo, dict(type='function', name='web_search')],
                     full+[dict(type='function', name='drive')], [None], [], None):
         assert not broker.valid_tools(invalid)
+
+
+def test_social_instructions_opt_in():
+    offer = json.dumps(OFFER).encode()
+    original = json.loads(broker.checked_offer(offer))['session']
+    social = json.loads(broker.checked_offer(offer, social=True))['session']
+    assert social.pop('instructions') == original.pop('instructions') + broker.SOCIAL
+    assert original == social

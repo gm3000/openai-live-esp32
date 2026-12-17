@@ -14,10 +14,39 @@ if [[ "${2:-}" == hybrid-vision ]]; then remote='.local/share/stackchan-host/v06
 if [[ "${2:-}" == hybrid-tools ]]; then remote='.local/share/stackchan-host/v065'; fi
 pair="$HOME/.local/share/stackchan-v01/terminal/private/pair.key"
 test "$(wc -c <"$pair" |tr -d ' ')" = 32
-files=(hybrid_check.py broker.py agent.py host.py media.py robot.py playout.py vision.py lan.py lan_check.py build/libstackchan.dylib build/libstackchan_lan.dylib build/libstackchan_vision.dylib)
+files=(metrics.py hybrid_check.py broker.py agent.py host.py media.py robot.py playout.py vision.py lan.py lan_check.py build/libstackchan.dylib build/libstackchan_lan.dylib build/libstackchan_vision.dylib)
+case "${2:-}" in
+  hybrid-perception) remote='.local/share/stackchan-host/v070' ;;
+  hybrid-social) remote='.local/share/stackchan-host/v071' ;;
+  hybrid-quiet) remote='.local/share/stackchan-host/v072' ;;
+  hybrid-context) remote='.local/share/stackchan-host/v073' ;;
+  hybrid-gestures) remote='.local/share/stackchan-host/v074' ;;
+  hybrid-fast) remote='.local/share/stackchan-host/v0741' ;;
+  hybrid-wireless) remote='.local/share/stackchan-host/v084'
+    files+=(gestures.py perception.py scene_check.py) ;;
+  hybrid-stable) remote='.local/share/stackchan-host/v0783'
+    files+=(gestures.py perception.py scene_check.py) ;;
+  hybrid-continuity) remote='.local/share/stackchan-host/v0782'
+    files+=(gestures.py perception.py scene_check.py) ;;
+  hybrid-tuned) remote='.local/share/stackchan-host/v0781'
+    files+=(gestures.py perception.py scene_check.py) ;;
+  hybrid-multimodal) remote='.local/share/stackchan-host/v078'
+    files+=(gestures.py perception.py scene_check.py) ;;
+  hybrid-responsive) remote='.local/share/stackchan-host/v0742' ;;
+esac
+if [[ "$remote" == */v07* || "$remote" == */v084 ]]; then
+  if [[ "$remote" == */v074* ]]; then files+=(gestures.py); fi
+  wheel=build/sideband/websockets-15.0.1-py3-none-any.whl
+  test -f "$wheel" || .venv/bin/python -m pip download --no-deps --only-binary=:all: --platform any -d build/sideband websockets==15.0.1
+  echo "f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f  $wheel" | shasum -a 256 -c -
+  files+=(sideband.py "$wheel")
+fi
 remote_run() { ssh "${opts[@]}" "$target" "export LC_ALL=C PYTHONUTF8=1; umask 077; set -e; $1"; }
 remote_run "test \"\$(uname -m)\" = arm64; test -s ~/.config/openai-live-esp32/api-key; mkdir -p $remote/build"
 COPYFILE_DISABLE=1 tar -cf - "${files[@]}" | remote_run "cd $remote; tar -xf -"
 shasum -a 256 "${files[@]}" | remote_run "cd $remote; shasum -a 256 -c -; test -x .venv/bin/python || python3 -m venv --without-pip .venv; .venv/bin/python -c 'import host, lan; host.native()'"
 remote_run 'cd ~/.config/openai-live-esp32; test ! -L terminal.key; if test -e terminal.key; then cmp -s - terminal.key; else set -C; cat >terminal.key; fi; chmod 600 terminal.key' <"$pair"
 remote_run "cd $remote; .venv/bin/python -c 'import lan; lan.key(); print(\"pair verified\")'"
+if [[ "$remote" == */v07* || "$remote" == */v084 ]]; then
+  remote_run "cd $remote; .venv/bin/python -c 'import zipfile, sysconfig; zipfile.ZipFile(\"$wheel\").extractall(sysconfig.get_path(\"purelib\"))'; .venv/bin/python -c 'import websockets.sync.client, sideband'"
+fi

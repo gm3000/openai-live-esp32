@@ -1,5 +1,6 @@
 """Paired LAN endpoint for signaling, vision and legacy audio sessions."""
 import argparse
+import metrics
 import ctypes as C
 import hashlib
 import hmac
@@ -16,7 +17,7 @@ from playout import Playout
 
 HERE = Path(__file__).resolve().parent
 PAIR = Path.home()/'.config/openai-live-esp32/terminal.key'
-LEGACY_JOIN, WAIT, READY, PCM, STOP, PING, EVENT, JOIN, SIGNAL, VISION = range(1, 11)
+LEGACY_JOIN, WAIT, READY, PCM, STOP, PING, EVENT, JOIN, SIGNAL, VISION, METRICS = range(1, 12)
 FRAME, MAX = 960, 981
 LIB = C.CDLL(str(HERE/'build/libstackchan_lan.dylib'))
 P, B, N = C.c_void_p, C.c_char_p, C.c_size_t
@@ -78,7 +79,7 @@ class Channel:
 
 class Pairing:
     def __init__(self, secret):
-        self.signal_only = self.vision_only = False
+        self.metrics_only = self.signal_only = self.vision_only = False
         self.secret = secret
         self.pending = None
 
@@ -98,7 +99,8 @@ class Pairing:
         if self.pending and self.pending[1] == addr:
             ch = self.pending[-1]
             message = ch.unpack(data)
-            if message in ((JOIN, b''), (SIGNAL, b''), (VISION, b'')):
+            if message in ((JOIN, b''), (SIGNAL, b''), (VISION, b''), (METRICS, b'')):
+                self.metrics_only = message[0] == METRICS
                 self.signal_only = message[0] == SIGNAL
                 self.vision_only = message[0] == VISION
                 self.pending = None
@@ -245,29 +247,74 @@ def pump(stream, ch, command, events, worker):
               (downlink, uplink, discarded, child.returncode), flush=True)
 
 
-def track_only(stream, channel):
-    """A paired vision connection can exchange only grayscale chunks and gaze."""
-    from vision import Tracker
-    tracker = Tracker()
+def track_only(stream, channel, sid=None, social=None):
+    """A paired vision connection can exchange grayscale chunks, counters and gaze."""
+    from vision import Details, Tracker, detect_pose, detect_scene
+    rich = bool(sid and social and social.multimodal)
+    tracker = Tracker(detect_scene if rich else detect_pose) if social and social.gestures else Tracker()
+    details = Details() if rich else None
+    observer = None
     try:
+        if sid:
+            try:
+                from sideband import Observer
+                observer = Observer(sid, social)
+            except (ImportError, ValueError, RuntimeError):
+                print('Sideband disabled', flush=True)
         deadline = time.monotonic()+3
         while time.monotonic() < deadline:
             packet = stream.recv(.004 if tracker.work else .1)
             now = time.monotonic()
             if packet:
                 message = channel.unpack(packet)
-                if not message or message[0] != EVENT or message[1][:1] != b'V':
+                if not message or message[0] != EVENT:
+                    return
+                if metrics.receive(message[1]):
+                    deadline = now+3
+                    continue
+                if message[1][:1] not in (b'V', b'J'):
                     return
                 tracker.feed(message[1], now)
                 deadline = now+3
             result = tracker.poll(now)
             if result:
                 stream.send(channel.pack(EVENT, result))
+                if observer:
+                    observer.observe(result[5], now, tracker.pose, int.from_bytes(result[8:10], 'big'),
+                                     detail_only=tracker.pose is None and tracker.image_for_detail is not None)
+                    if details:
+                        image, tracker.image_for_detail = tracker.image_for_detail, None
+                        if image is None:
+                            details.reset()
+                        else:
+                            # Landmark analysis has its own single-face confidence check.
+                            frontal = True
+                            if tracker.pose:
+                                pitch, yaw = tracker.pose
+                                size, roll = tracker.geometry
+                                frontal = size >= (18 if len(image)==320*240 else 34) and abs(pitch) < 25 and abs(yaw) < 19
+                                details.tilted += int(abs(roll) >= 11)
+                                details.turned += int(abs(yaw) >= 17)
+                            try:
+                                detail = details.step(now, image, frontal)
+                                observer.scene_update(now, tracker.pose, tracker.geometry, detail)
+                            except Exception as exc:
+                                print('Vision detail disabled', type(exc).__name__, flush=True)
+                                details.close()
+                                details = None
+                            finally:
+                                del image
     finally:
+        if observer:
+            observer.close()
+        if details:
+            details.close()
         tracker.close()
 
 
-def serve(sock, device, secret, once=False):
+def serve(sock, device, secret, once=False, perception=False, social=False, gestures=False, multimodal=False):
+    budget = None
+    sid = None
     command = [sys.executable, str(HERE/'host.py'), 'pipe', '--seconds', '3600']
     sock.listen(2)
     print('Listening', sock.getsockname(), flush=True)
@@ -293,12 +340,24 @@ def serve(sock, device, secret, once=False):
                 channel = pairing.receive(join, addr, time.monotonic())
                 if not isinstance(channel, Channel):
                     continue
-                if pairing.vision_only:
-                    track_only(stream, channel)
+                if pairing.metrics_only:
+                    packet = stream.recv(1)
+                    message = channel.unpack(packet) if packet else None
+                    if message and message[0] == EVENT:
+                        metrics.receive(message[1])
+                elif pairing.vision_only:
+                    track_only(stream, channel, sid if perception else None, budget)
                 elif pairing.signal_only:
                     from broker import exchange
-                    exchange(stream, channel, EVENT)
+                    sid = None
+                    if social:
+                        from sideband import Budget
+                        budget = Budget(gestures, multimodal)
+                        sid = exchange(stream, channel, EVENT, social=True)
+                    else:
+                        sid = exchange(stream, channel, EVENT)
                 else:
+                    sid = None
                     call(stream, channel, command)
             except OSError as exc:
                 print('Link closed', type(exc).__name__, flush=True)
@@ -317,8 +376,16 @@ if __name__ == '__main__':
     parser.add_argument('--device', required=True)
     parser.add_argument('--port', default=45151, type=int)
     parser.add_argument('--once', action='store_true')
+    parser.add_argument('--perception', action='store_true')
+    parser.add_argument('--social', action='store_true')
+    parser.add_argument('--gestures', action='store_true')
+    parser.add_argument('--multimodal', action='store_true')
     args = parser.parse_args()
+    args.gestures |= args.multimodal
+    if args.multimodal:
+        metrics.configure(HERE)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((args.bind, args.port))
-        serve(listener, args.device, key(), args.once)
+        serve(listener, args.device, key(), args.once, args.perception or args.social or args.gestures,
+              args.social or args.gestures, args.gestures, args.multimodal)

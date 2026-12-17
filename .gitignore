@@ -35,3 +35,4 @@ api-key
 vendor/
 .cache/
 .venv/
+server/metrics.jsonl*

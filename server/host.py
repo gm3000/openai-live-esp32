@@ -58,13 +58,18 @@ def offer(lib, sink, ip, terminal=False):
     return buf.value
 
 
-def signal_offer(body):
+def api_token():
     # No redirects and no credentials in argv, the Live core or logs.
     if KEY.is_symlink() or KEY.stat().st_mode & 0o077:
         raise RuntimeError('API key must be a private file (chmod 600)')
     token = KEY.read_text().strip()
     if not token:
         raise RuntimeError('Empty API key')
+    return token
+
+
+def signal_offer(body):
+    token = api_token()
     try:
         import certifi
         ctx = ssl.create_default_context(cafile=certifi.where())

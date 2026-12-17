@@ -3,6 +3,7 @@
 #include "Battery.hpp"
 #include "Board.hpp"
 #include "Broker.hpp"
+#include "CameraBench.hpp"
 #include "HybridPolicy.hpp"
 #include "Interaction.hpp"
 #include "ExpressionTool.hpp"
@@ -68,7 +69,7 @@ extern "C" void app_main() {
     board::view_init("StackChan");
     board::wifi_init();
     ESP_ERROR_CHECK(stackchan::init_console());
-    ESP_LOGI(TAG,"StackChan V0.6.5 direct WebRTC, Mac tracking, snapshot and web search");
+    ESP_LOGI(TAG,"StackChan V0.8.4 wireless metrics and local camera benchmark ready");
     char line[80];
     size_t used = 0;
     int64_t next = 0;
@@ -86,7 +87,11 @@ extern "C" void app_main() {
             }
             line[used]=0;
             used=0;
-            if (!strcmp(line,"live start") && board::wifi_ready()) live_esp32_start();
+            if (!strcmp(line,"bench idle")) hybrid::bench::start(hybrid::bench::Mode::Idle);
+            else if (!strcmp(line,"bench live")) hybrid::bench::start(hybrid::bench::Mode::Live);
+            else if (!strcmp(line,"bench speech")) hybrid::bench::start(hybrid::bench::Mode::Speech);
+            else if (!strcmp(line,"bench stop")) hybrid::bench::stop();
+            else if (!strcmp(line,"live start") && board::wifi_ready()) live_esp32_start();
             else if (!strcmp(line,"live stop")) {
                 stackchan::cancel_motion();
                 live_esp32_stop();
@@ -98,12 +103,20 @@ extern "C" void app_main() {
         live_esp32_status_t s{};
         live_esp32_status(&s);
         if (s.busy && !was_busy) recoveries = 0;
-        const auto load = monitor.update(uint32_t(esp_timer_get_time()/1000),
+        const uint32_t now = esp_timer_get_time()/1000;
+        if (monitor.initialized && s.active && !s.standby && !s.muted) {
+            const unsigned gap = now-monitor.progress;
+            if (gap > hybrid::worst_gap.load()) hybrid::worst_gap = gap;
+        }
+        const auto load = monitor.update(now,
             s.active && s.webrtc_connected && !s.muted && !s.standby,
             hybrid::speaking.load(), s.received_packets, s.playback_wait_timeouts,
             s.playout_rebuffers);
         const auto previous = hybrid::voice_load.exchange(load);
-        if (load == hybrid::Load::Recovering && previous != load) ++recoveries;
+        if (load == hybrid::Load::Recovering && previous != load) {
+            ++recoveries;
+            ++hybrid::pressure_events;
+        }
         if (!s.busy) stackchan::face::gestures_enabled=false;
         if (was_busy && !s.busy) stackchan::cancel_motion();
         if (was_busy!=s.busy || esp_timer_get_time()>=next) {

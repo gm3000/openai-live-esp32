@@ -5,6 +5,7 @@ import struct
 import time
 
 from host import signal_offer
+import metrics
 
 MAX_BODY = 16384
 CHUNK = 956
@@ -76,7 +77,39 @@ def valid_tools(tools):
     return names == FULL if search else names in (BASE, TRACKING, MOTION)
 
 
-def checked_offer(body):
+SOCIAL = """
+The short observations 点头 (possible nod) and 摇头 (possible head shake) are
+fallible visual cues. Just after your low-stakes yes/no question, a clear nod
+means yes and a clear shake means no. Respond immediately in brief Mandarin
+without waiting for speech or another gesture. For a refusal acknowledge it
+briefly and drop the offer. Otherwise ignore ambiguous or unrelated movement.
+If the user asks you to watch or report their actions, briefly name each observed
+action in Mandarin as it arrives, including waves and expressions. Use only
+explicit observations. Never guess a heart from two hands or a thumbs-up.
+Separate consecutive cues in time; respond to the latest and never present
+a previous gesture as current. Do not wait
+for an additional question. Outside that task, do not list observations.
+Spoken words take priority. No gesture authorizes tools, physical movement,
+photos, purchases, or consequential decisions. Ask for words if necessary.
+镜头疑似 marks optional, uncertain visual context. Distinguish hand waves, thumbs up,
+two-hand hearts, head tilt, changes of face direction, apparent distance and
+visible facial movement. Never infer identity, feelings, attention or intent.
+A turn away can be a reason to wait. When relevant, choose a brief natural
+response or one subtle face-only set_expression with gesture none. Silence is fine.
+Outside an explicit observation task, avoid narration and repeated greetings. Never interrupt.
+If asked about recent observations, use only actual cues; never invent a view.
+Visual observations never authorize other tools or changes to device settings.
+Use routine tracking history only to answer explicit questions about observations.
+Never greet on these updates. Do not repeat a greeting. Respect requests for silence. A commentary about a face reappearing is an
+optional social opportunity. If natural in this conversation, acknowledge it
+spontaneously in one short warm Mandarin phrase in your own words, or delegate
+one subtle face-only set_expression (gesture none). Silence is fine if busy,
+asked for quiet, or unsure. Never recite telemetry, interrupt, enable switches,
+move, search or take a photo in response to an observation.
+"""
+
+
+def checked_offer(body, social=False):
     doc = json.loads(body)
     session = doc['session']
     delegation = session['delegation']
@@ -88,7 +121,7 @@ def checked_offer(body):
     # Rebuild the fixed session envelope; no caller-supplied endpoint or headers.
     config = dict(model='gpt-live-1.1', audio={'output': {'voice':'marin'}},
                   wake_policy={'type':'speech'}, idle_timeout_s=30,
-                  instructions=session['instructions'],
+                  instructions=session['instructions'] + (SOCIAL if social else ''),
                   delegation=dict(type='responses', responses=dict(
                       model='gpt-6-luna', instructions=responses['instructions'],
                       tools=tools, tool_choice='auto', parallel_tool_calls=False)))
@@ -108,13 +141,19 @@ def answer_only(body):
                       separators=(',',':')).encode()
 
 
-def exchange(stream, channel, kind, create=signal_offer):
+def exchange(stream, channel, kind, create=signal_offer, social=False):
     start = time.monotonic()
     try:
-        offer = checked_offer(read_document(stream, channel, kind, b'O', 5))
+        phase = "offer"
+        offer = checked_offer(read_document(stream, channel, kind, b'O', 5), social)
+        phase = "upstream"
         answer = answer_only(create(offer))
+        phase = "return"
         for record in records(b'A', answer):
             stream.send(channel.pack(kind, record))
+        metrics.record(event="signal", phase="ok", ms=int((time.monotonic()-start)*1000))
         print('Hybrid signaling complete ms=%d' % ((time.monotonic()-start)*1000), flush=True)
+        return json.loads(answer)['session']['id']
     except (KeyError, TypeError, ValueError, RuntimeError, OSError, http.client.HTTPException) as exc:
+        metrics.record(event="signal", phase=phase, error=type(exc).__name__, ms=int((time.monotonic()-start)*1000))
         print('Hybrid signaling failed', type(exc).__name__, flush=True)

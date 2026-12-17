@@ -44,7 +44,11 @@ void clear() {
   gaze = 0;
 }
 #ifdef STACKCHAN_TERMINAL
+#ifdef STACKCHAN_HYBRID
+hybrid::VisionRecovery recovery;
+#else
 unsigned timeouts;
+#endif
 #else
 ModelCache<HumanFaceDetect> cache;
 #endif
@@ -68,7 +72,13 @@ void consume(uint8_t *data) {
   }
   unsigned minimum_ms = 0;
 #ifdef STACKCHAN_HYBRID
-  minimum_ms = hybrid::interval_ms(hybrid::voice_load.load());
+  if (recovery.waiting(ms())) return;
+  const auto load = hybrid::voice_load.load();
+  if (load == hybrid::Load::Recovering) {
+    if (locked.load()) clear();
+    return;
+  }
+  minimum_ms = hybrid::weak_link ? 500 : hybrid::interval_ms(load);
 #endif
   if (!pacing.sample(ms(), audio.active, audio.playout_rebuffers, minimum_ms)) {
     ++skipped;
@@ -83,14 +93,33 @@ void consume(uint8_t *data) {
   if (!running()) return;
   if (!ok || now - began >= 500) {
     x = y = -1;
+#ifdef STACKCHAN_HYBRID
+    clear();
+    filter = {};
+    ++hybrid::vision_misses;
+    const bool retry = recovery.retry(now);
+    waiting = recovery.misses >= 4;
+    if (recovery.misses % 4 == 0)
+      ESP_LOGW(TAG, "Vision misses=%u elapsed_ms=%u retry=%d", recovery.misses,
+               unsigned(now - began), retry);
+    if (!retry) {
+#else
     if (++timeouts >= 4) {
+#endif
       enable(false);
       failed = true;
       ESP_LOGW(TAG, "Mac detection unavailable, tracking disabled");
       return;
     }
   } else {
+#ifdef STACKCHAN_HYBRID
+    if (recovery.misses >= 4)
+      ESP_LOGI(TAG, "Vision recovered after %u misses", recovery.misses);
+    recovery = {};
+    waiting = false;
+#else
     timeouts = 0;
+#endif
   }
 #else
   // This memory belongs to the dequeued V4L2 buffer, only until we return.
@@ -168,7 +197,11 @@ void task(void *) {
     }
     auto ram = memory();
 #ifdef STACKCHAN_TERMINAL
+#ifdef STACKCHAN_HYBRID
+    recovery = {};
+#else
     timeouts = 0;
+#endif
     if (!ram.can_stream()) {
       waiting = true;
       report_memory("Camera waiting", ram);
@@ -203,6 +236,9 @@ void task(void *) {
     ESP_LOGI(TAG, "Local camera starting");
     pressure = false;
     const auto err = board::track_stream(stream_running, consume);
+#ifdef STACKCHAN_HYBRID
+    vision::release_encoder();
+#endif
     clear();
     ESP_LOGI(TAG, "Local camera released: %s", esp_err_to_name(err));
     if (pressure)

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "RemoteVision.hpp"
 #include "Tracking.hpp"
+#ifdef STACKCHAN_HYBRID
+#include "GrayJpeg.hpp"
+#endif
 #include "lan.hpp"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -12,6 +15,10 @@
 namespace stackchan::vision {
 namespace {
 uint8_t *gray;
+unsigned bytes = Pixels;
+#ifdef STACKCHAN_HYBRID
+GrayJpeg jpeg;
+#endif
 SemaphoreHandle_t mutex, done;
 uint32_t serial, generation;
 unsigned offset;
@@ -24,6 +31,9 @@ uint8_t luma(const uint8_t *src) {
 }
 }
 
+#ifdef STACKCHAN_HYBRID
+void release_encoder() { jpeg.release(); }
+#endif
 bool init() {
     gray = static_cast<uint8_t *>(heap_caps_malloc(Pixels, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     mutex = xSemaphoreCreateMutex();
@@ -35,12 +45,20 @@ bool init() {
 bool detect(const uint8_t *rgb, bool (*running)(), uint32_t epoch,
             int &x, int &y, unsigned &count) {
     const auto start = esp_timer_get_time();
+    unsigned length = Pixels;
+#ifdef STACKCHAN_HYBRID
+    const unsigned encoded = jpeg.encode(rgb,gray,Pixels-1);
+    if (encoded) length = encoded;
+    else ++hybrid::fallback_frames;
+    if (!encoded)
+#endif
     for (unsigned i = 0; i < Pixels; ++i) {
         auto p = rgb + (i / 160) * 1280 + (i % 160) * 4;
         gray[i] = (luma(p) + luma(p+2) + luma(p+640) + luma(p+642)) / 4;
     }
     xSemaphoreTake(mutex, portMAX_DELAY);
     xSemaphoreTake(done, 0);
+    bytes = length;
     ++serial;
     generation = epoch;
     offset = 0;
@@ -70,14 +88,19 @@ bool detect(const uint8_t *rgb, bool (*running)(), uint32_t epoch,
 // Network task never waits on capture, detection or motion.
 bool next(uint8_t *packet) {
     if (!tracking::enabled || !mutex || !xSemaphoreTake(mutex, 0)) return false;
-    bool send = pending && offset < Pixels && generation == tracking::epoch && !tracking::pauses;
+    bool send = pending && offset < bytes && generation == tracking::epoch && !tracking::pauses;
     if (send) {
-        packet[0] = 'V';
+        packet[0] = bytes == Pixels ? 'V' : 'J';
         memcpy(packet+1, &serial, 4);
-        packet[5] = offset / Chunk;
-        unsigned n = std::min(Chunk, Pixels-offset);
-        memcpy(packet+6, gray+offset, n);
-        if (n < Chunk) memset(packet+6+n, 0, Chunk-n);
+        packet[5] = offset / (bytes == Pixels ? Chunk : Chunk-2);
+        const unsigned header = bytes == Pixels ? 6 : 8;
+        if (header == 8) {
+            packet[6] = bytes >> 8;
+            packet[7] = bytes & 255;
+        }
+        const unsigned n = std::min(lan::Frame-header,bytes-offset);
+        memcpy(packet+header, gray+offset, n);
+        memset(packet+header+n,0,lan::Frame-header-n);
         offset += n;
     }
     xSemaphoreGive(mutex);
@@ -87,13 +110,13 @@ bool next(uint8_t *packet) {
 void retry(const uint8_t *packet) {
     if (!xSemaphoreTake(mutex, 0)) return;
     if (pending && !memcmp(packet+1, &serial, 4))
-        offset = packet[5] * Chunk;
+        offset = packet[5] * (bytes == Pixels ? Chunk : Chunk-2);
     xSemaphoreGive(mutex);
 }
 
 void receive(const uint8_t *packet) {
     if (!mutex || !xSemaphoreTake(mutex, 0)) return;
-    if (pending && offset == Pixels && generation == tracking::epoch &&
+    if (pending && offset == bytes && generation == tracking::epoch &&
         tracking::enabled && !memcmp(packet+1, &serial, 4)) {
         memcpy(result, packet+5, sizeof result);
         pending = false;

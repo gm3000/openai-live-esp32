@@ -1,4 +1,7 @@
 #include "StandaloneWifi.hpp"
+#ifdef STACKCHAN_HYBRID
+#include "HybridPolicy.hpp"
+#endif
 #include "WifiSelection.hpp"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -34,8 +37,14 @@ void event(void *, esp_event_base_t base, int32_t id, void *data) {
                                      id == WIFI_EVENT_STA_STOP)) ||
              (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP)) {
 #ifdef STACKCHAN_FACE
-    if (ready.exchange(false))
+    if (ready.exchange(false)) {
       disconnected = true;
+#ifdef STACKCHAN_HYBRID
+      ++hybrid::wifi_losses;
+      hybrid::wifi_reason = id == WIFI_EVENT_STA_DISCONNECTED && base == WIFI_EVENT
+          ? static_cast<wifi_event_sta_disconnected_t *>(data)->reason : 0;
+#endif
+    }
     signal_dbm = -127;
 #else
     ready = false;

@@ -15,6 +15,21 @@ int main() {
     static_assert(!retry_pairing(Stage::Connect,0,true));
     static_assert(!retry_pairing(Stage::Challenge,0,true));
 
+    static_assert(weak_signal(-71,false));
+    static_assert(weak_signal(-68,true));
+    static_assert(!weak_signal(-68,false));
+    static_assert(!weak_signal(-65,true));
+    VisionRecovery link;
+    for (unsigned i = 1; i <= 12; ++i) {
+        const uint32_t now = 0xffffff00u + (i-4)*2000u;
+        assert(link.retry(now) == (i < 12));
+        const unsigned delay = i == 4 ? 600 : i == 8 ? 1200 : 0;
+        if (delay) assert(link.waiting(now+delay-1));
+        assert(!link.waiting(now+delay));
+    }
+    link = {};
+    assert(!link.waiting(0) && link.misses == 0);
+
     VoiceMonitor voice;
     assert(voice.update(0,true,false,10,1,1) == Load::Normal);
     assert(voice.update(50,true,true,13,1,1) == Load::Speaking);
@@ -32,8 +47,8 @@ int main() {
     assert(voice.update(UINT32_MAX-49,true,false,5,0,0) == Load::Normal);
     assert(voice.update(50,true,false,5,0,0) == Load::Recovering);
     assert(voice.update(1550,true,false,80,0,0) == Load::Normal);
-    static_assert(interval_ms(Load::Normal) == 0);
-    static_assert(interval_ms(Load::Speaking) == 320);
+    static_assert(interval_ms(Load::Normal) == 167);
+    static_assert(interval_ms(Load::Speaking) == 250);
     static_assert(interval_ms(Load::Recovering) == 500);
     static_assert(batch_gap_ms(Load::Normal) < batch_gap_ms(Load::Speaking));
     static_assert(batch_gap_ms(Load::Speaking) < batch_gap_ms(Load::Recovering));

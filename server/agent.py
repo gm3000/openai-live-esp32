@@ -18,7 +18,12 @@ def config():
                 WorkingDirectory=str(ROOT), EnvironmentVariables={'PYTHONUTF8': '1'},
                 ProgramArguments=[str(ROOT/'.venv/bin/python'), '-u', str(ROOT/'lan.py'),
                                   '--bind', '192.168.0.120', '--port', '45151',
-                                  '--device', '192.168.0.231'],
+                                  '--device', '192.168.0.231'] +
+                                 {'v070': ['--perception'], 'v071': ['--social'], 'v072': ['--social'],
+                                  'v073': ['--social'], 'v074': ['--gestures'], 'v0741': ['--gestures'],
+                                  'v0742': ['--gestures'], 'v078': ['--multimodal'],
+                                  'v0781': ['--multimodal'], 'v0782': ['--multimodal'],
+                                  'v0783': ['--multimodal'], 'v084': ['--multimodal']}.get(ROOT.name, []),
                 StandardOutPath=str(ROOT/'listener.log'),
                 StandardErrorPath=str(ROOT/'listener.log'), Umask=0o077)
 

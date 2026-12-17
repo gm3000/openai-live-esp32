@@ -115,7 +115,7 @@ esp_err_t open_camera(Camera &camera) {
 } // namespace
 
 #ifdef STACKCHAN_FACE
-esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *)) {
+static esp_err_t stream_frames(bool (*running)(), void (*consume)(uint8_t *), bool benchmark) {
   Lease lease(0);
   if (!lease.held || !running())
     return ESP_ERR_INVALID_STATE;
@@ -146,8 +146,9 @@ esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *)) {
 #ifdef STACKCHAN_HYBRID
       // A normal remote round trip often exceeds 120 ms. Drain the stale
       // queued frame once, reserving the extra skip for long stalls.
-      skip = esp_timer_get_time() - start >= 400000 ? 2 : 1;
+      skip = benchmark ? 0 : (esp_timer_get_time() - start >= 400000 ? 2 : 1);
 #else
+      (void)benchmark;
       skip = esp_timer_get_time() - start >= 120000 ? 2 : 1;
 #endif
     }
@@ -156,6 +157,15 @@ esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *)) {
   }
   return ESP_OK;
 }
+
+esp_err_t track_stream(bool (*running)(), void (*consume)(uint8_t *)) {
+  return stream_frames(running, consume, false);
+}
+#ifdef STACKCHAN_HYBRID
+esp_err_t bench_stream(bool (*running)(), void (*consume)(uint8_t *)) {
+  return stream_frames(running, consume, true);
+}
+#endif
 #endif
 
 #if !defined(STACKCHAN_TERMINAL) || defined(STACKCHAN_HYBRID)
