@@ -22,6 +22,8 @@ case "${2:-}" in
   hybrid-context) remote='.local/share/stackchan-host/v073' ;;
   hybrid-gestures) remote='.local/share/stackchan-host/v074' ;;
   hybrid-fast) remote='.local/share/stackchan-host/v0741' ;;
+  hybrid-natural) remote='.local/share/stackchan-host/v093'
+    files+=(gestures.py perception.py scene_check.py listening_check.py) ;;
   hybrid-wireless) remote='.local/share/stackchan-host/v084'
     files+=(gestures.py perception.py scene_check.py) ;;
   hybrid-stable) remote='.local/share/stackchan-host/v0783'
@@ -34,12 +36,12 @@ case "${2:-}" in
     files+=(gestures.py perception.py scene_check.py) ;;
   hybrid-responsive) remote='.local/share/stackchan-host/v0742' ;;
 esac
-if [[ "$remote" == */v07* || "$remote" == */v084 ]]; then
+if [[ "$remote" == */v07* || "$remote" == */v084 || "$remote" == */v093 ]]; then
   if [[ "$remote" == */v074* ]]; then files+=(gestures.py); fi
   wheel=build/sideband/websockets-15.0.1-py3-none-any.whl
   test -f "$wheel" || .venv/bin/python -m pip download --no-deps --only-binary=:all: --platform any -d build/sideband websockets==15.0.1
   echo "f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f  $wheel" | shasum -a 256 -c -
-  files+=(sideband.py "$wheel")
+  files+=(conversation.py sideband.py "$wheel")
 fi
 remote_run() { ssh "${opts[@]}" "$target" "export LC_ALL=C PYTHONUTF8=1; umask 077; set -e; $1"; }
 remote_run "test \"\$(uname -m)\" = arm64; test -s ~/.config/openai-live-esp32/api-key; mkdir -p $remote/build"
@@ -47,6 +49,6 @@ COPYFILE_DISABLE=1 tar -cf - "${files[@]}" | remote_run "cd $remote; tar -xf -"
 shasum -a 256 "${files[@]}" | remote_run "cd $remote; shasum -a 256 -c -; test -x .venv/bin/python || python3 -m venv --without-pip .venv; .venv/bin/python -c 'import host, lan; host.native()'"
 remote_run 'cd ~/.config/openai-live-esp32; test ! -L terminal.key; if test -e terminal.key; then cmp -s - terminal.key; else set -C; cat >terminal.key; fi; chmod 600 terminal.key' <"$pair"
 remote_run "cd $remote; .venv/bin/python -c 'import lan; lan.key(); print(\"pair verified\")'"
-if [[ "$remote" == */v07* || "$remote" == */v084 ]]; then
+if [[ "$remote" == */v07* || "$remote" == */v084 || "$remote" == */v093 ]]; then
   remote_run "cd $remote; .venv/bin/python -c 'import zipfile, sysconfig; zipfile.ZipFile(\"$wheel\").extractall(sysconfig.get_path(\"purelib\"))'; .venv/bin/python -c 'import websockets.sync.client, sideband'"
 fi

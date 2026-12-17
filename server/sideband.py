@@ -10,6 +10,7 @@ import time
 from websockets.sync.client import connect
 
 import host
+from conversation import Conversation
 
 LOG = logging.Logger('stackchan.sideband')
 LOG.addHandler(logging.NullHandler())
@@ -41,7 +42,8 @@ class Presence:
 
 class Budget:
     """Shared across tracking reconnects within one paired call."""
-    def __init__(self, gestures=False, multimodal=False):
+    def __init__(self, gestures=False, multimodal=False, contextual=False):
+        self.contextual = contextual
         self.multimodal = multimodal
         self.gestures = gestures
         self.used = False
@@ -73,6 +75,7 @@ class ReturnWindow:
 class Observer:
     def __init__(self, sid, budget=None):
         self.budget = budget
+        self.context = Conversation() if budget and budget.contextual else None
         self.window = ReturnWindow()
         self.motion = None
         self.signals = deque(maxlen=1)
@@ -107,7 +110,9 @@ class Observer:
                 self.fusion.add(now, events)
             print('Vision cues='+','.join(events), flush=True)
 
-    def observe(self, count, now, pose=None, center_y=None, detail_only=False):
+    def observe(self, count, now, pose=None, center_y=None, detail_only=False, geometry=None):
+        if self.context:
+            self.context.vision(count, now, pose, geometry)
         if self.motion:
             if count != 1 or pose is None:
                 with self.signal_lock:
@@ -202,6 +207,10 @@ class Observer:
                            '。仅在被问及时参考，不要因此问候、播报或调用工具。')
                 history.clear()
             input_tick = False
+            if self.context and (signal or combined):
+                cues = (kind,) if signal else self.fusion.sent
+                note = self.context.annotate(at, now, cues)
+                content = content+'。'+note if note else None
             if content and not self.stop.is_set():
                 key = ('gesture_' if signal else 'scene_' if combined else 'vision_')+secrets.token_hex(8)
                 mode = 'commentary' if social else 'thinking'
@@ -228,6 +237,8 @@ class Observer:
                 continue
             event = json.loads(raw)
             kind = event.get('type')
+            if self.context:
+                self.context.activity(kind, time.monotonic())
             if measure is not None and kind == 'session.output_transcript.delta':
                 print('Sideband next output transcript ms=%d' %
                       ((time.monotonic()-measure)*1000), flush=True)
@@ -240,6 +251,9 @@ class Observer:
                 if kind in ('session.paused', 'session.resumed'):
                     paused = kind == 'session.paused'
                     history.clear()
+                    self.latest.clear()
+                    self.window = ReturnWindow()
+                    self.presence = Presence()
                     print('Sideband paused=%d' % paused, flush=True)
                 if kind == 'session.input_transcript.delta' and quiet_since-attached > 3:
                     input_tick = True

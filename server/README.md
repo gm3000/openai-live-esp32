@@ -1,3 +1,5 @@
+[V0.9.3 自然交互、倾听反馈与动作验证](../examples/stackchan_hybrid/NATURAL.md)
+
 # StackChan Mac Host V0.8.4
 
 参见[无线监控和视觉传输](../examples/stackchan_hybrid/WIRELESS.md)。在仓库根目录运行 `bash server/build.sh` 和 `bash server/deploy_lan.sh user@mac-mini.local hybrid-wireless`。请将示例 SSH 地址替换为实际地址。仅在设备空闲时将服务从 v0783 切换至 v084。

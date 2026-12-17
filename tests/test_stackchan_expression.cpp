@@ -1,4 +1,4 @@
-#include "ExpressionTool.hpp"
+#include "ExpressionBlend.hpp"
 #include "client_tools.hpp"
 #include <cassert>
 #include <string>
@@ -66,12 +66,16 @@ int main() {
   const Choice choices[] = {
       {"nod", Gesture::Nod}, {"shake", Gesture::Shake}, {"bow", Gesture::Bow},
       {"glance_left", Gesture::Left}, {"glance_right", Gesture::Right},
-      {"ponder", Gesture::Ponder}, {"lift", Gesture::Lift}};
+      {"micro_nod", Gesture::MicroNod}, {"look_back_left", Gesture::LookBackLeft},
+      {"look_back_right", Gesture::LookBackRight}, {"ponder", Gesture::Ponder}, {"lift", Gesture::Lift}};
   for (auto choice : choices) {
     const std::string json = std::string(R"({"emotion":"Calm","gesture":")") +
         choice.name + R"(","duration_ms":4000,"intensity":0.8})";
     assert(wire.find(choice.name) != std::string::npos);
     assert(parse_expression(json.c_str(), e) && e.gesture == choice.gesture);
+    Override decoded;
+    decoded.accept(pack(e), 0);
+    assert(decoded.gesture == choice.gesture && decoded.mood == Mood::Calm);
   }
   assert(!parse_expression(R"({"emotion":"Happy","gesture":"auto","duration_ms":4000,"intensity":1})", e));
   assert(parse_expression(R"({"emotion":"Calm","gesture":"shake","duration_ms":1000,"intensity":0})", e));
@@ -91,6 +95,42 @@ int main() {
         R"({"emotion":"Happy","gesture":"nod","duration_ms":4000,"intensity":1,"yaw":20})",
         R"({"emotion":"Happy\u0000","gesture":"nod","duration_ms":4000,"intensity":1})"})
     assert(!parse_expression(bad, e));
+  assert(parse_expression(R"({"emotion":"Curious","gesture":"listen_next","duration_ms":2000,"intensity":0.4})", e));
+  const unsigned queued = pack(e);
+  Listening listen;
+  listen.queue(queued,100);
+  assert(!listen.update(200,true,false,true));
+  assert(!listen.update(400,true,true,false));
+  assert(listen.update(1100,true,true,false)==queued);
+  assert(!listen.update(1900,true,true,false));
+  listen.queue(queued,UINT32_MAX-90);
+  assert(!listen.update(26000,true,true,false) && !listen.value);
+  listen.queue(queued,100);
+  assert(!listen.update(200,false,true,false) && !listen.value);
+  listen.queue(queued,100);
+  assert(!listen.update(300,true,true,false));
+  assert(!listen.update(700,true,false,true) && !listen.value);
+  constexpr auto gentle = smile_eyes(Mood::Happy, 30, 100);
+  constexpr auto full = smile_eyes(Mood::Happy, 90, 100);
+  static_assert(gentle.opacity == 255 && full.opacity == 255);
+  static_assert(gentle.half_angle < full.half_angle && gentle.stroke < full.stroke);
+  static_assert(smile_eyes(Mood::Happy, 0, 100).opacity == 0);
+  static_assert(smile_eyes(Mood::Happy, 90, 0).opacity == 0);
+  static_assert(smile_eyes(Mood::Calm, 90, 100).opacity == 0);
+  static_assert(smile_eyes(Mood::Laugh, 45, 100).opacity == 255);
+  Blend blend;
+  for (unsigned t=0;t<=300;t+=30) blend.step(t,Mood::Happy,80,true);
+  assert(blend.amount == 80 && blend.mood == Mood::Happy);
+  blend.step(330,Mood::Sad,50,true);
+  assert(blend.mood == Mood::Happy && blend.amount < 80);
+  for (unsigned t=360;t<=930;t+=30) blend.step(t,Mood::Sad,50,true);
+  assert(blend.amount == 50 && blend.mood == Mood::Sad);
+  blend.step(950,Mood::Sad,50,false);
+  assert(!blend.amount && blend.mood == Mood::Calm);
+  assert(lead(Gesture::Left,50,80)>0 && lead(Gesture::Right,50,80)<0);
+  assert(!lead(Gesture::Right,600,80));
+  for (int step=0;step<=40;step++)
+    assert(gesture_duration(step,0,40,4000)>=duration_ms(step,0));
   Cooldown gate;
   assert(gate.reserve(0));
   assert(gate.remaining_seconds(0) == 8);
@@ -102,12 +142,55 @@ int main() {
 
   const int low[] = {20, 20}, high[] = {1000, 1000};
   const Point rest{432, 706};
+  assert(!nod_complete(721, 714, 715, 714)); // V0.9.3.2: down only
+  assert(!nod_complete(721, 721, 727, 721));
+  assert(!nod_complete(721, 714, 722, 715)); // fell back after release
+  assert(nod_complete(721, 714, 721, 720));
+  for (auto nod : {Gesture::MicroNod, Gesture::Nod}) {
+    for (unsigned strength : {1u, 40u, 100u}) {
+      for (int p = 689; p <= 855; ++p) {
+        auto path = gesture_path(nod, {457, p}, 435, 661, low, high, strength, true);
+        if (p < 693 + 8 || p > 853 - 6) {
+          assert(!path.count);
+          continue;
+        }
+        assert(path.count == 3 && path.points[0].pitch <= p - 8);
+        assert(path.points[1].pitch == p + 6 && path.points[2].pitch == p);
+        unsigned total = 0;
+        int previous = p;
+        for (auto point : path.points) {
+          assert(point.yaw == 457 && point.pitch >= 693 && point.pitch <= 853);
+          total += gesture_duration(0, point.pitch - previous, strength, 8000);
+          previous = point.pitch;
+        }
+        assert(total <= 3500);
+      }
+    }
+    const int limited[] = {1000, 711};
+    assert(!gesture_path(nod, rest, 435, 661, low, limited, 40, true).count);
+  }
+  // Loaded V0.9.3.2 rest feedback was just below the 10 degree pitch floor.
+  // Neither a nod nor a lateral glance may implicitly re-center the head.
+  for (auto action : {Gesture::MicroNod, Gesture::LookBackLeft}) {
+    for (Point measured : {Point{455, 690}, Point{457, 692}})
+      assert(!gesture_path(action, measured, 435, 661, low, high, 45).count);
+    const Point raised{435, 725}; // explicit 20 degree pitch
+    auto safe = gesture_path(action, raised, 435, 661, low, high, 45);
+    assert(safe.count == (action == Gesture::MicroNod ? 2u : 3u));
+    assert(safe.points[safe.count - 1].pitch == raised.pitch);
+  }
+  assert(!gesture_path(Gesture::ListenNext, rest,435,661,low,high).count);
   assert(!gesture_path(Gesture::None, rest, 435, 661, low, high).count);
   for (auto choice : choices) {
     const auto action = choice.gesture;
     auto path = gesture_path(action, rest, 435, 661, low, high);
-    assert(path.count == (action == Gesture::Shake ? 3u : 2u));
+    assert(path.count == (action == Gesture::Shake || action == Gesture::LookBackLeft || action == Gesture::LookBackRight ? 3u : 2u));
+    assert(!gesture_path(action, rest, 435, 661,low,high,0).count);
+    auto soft = gesture_path(action, rest, 435, 661,low,high,25);
+    assert(soft.count == path.count);
     auto first = path.points[0];
+    assert(std::abs(soft.points[0].yaw-rest.yaw) <= std::abs(first.yaw-rest.yaw));
+    assert(std::abs(soft.points[0].pitch-rest.pitch) <= std::abs(first.pitch-rest.pitch));
     if (action == Gesture::Left) assert(first.yaw > rest.yaw);
     if (action == Gesture::Right) assert(first.yaw < rest.yaw);
     if (action == Gesture::Ponder) assert(first.pitch > rest.pitch && first.yaw > rest.yaw);

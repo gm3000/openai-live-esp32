@@ -13,6 +13,8 @@ tracking locked frames wire_bytes vision_ms encode_ms misses fallback load
 pair_ms failures failure_stage failure_at_ms failed_attenuation failed_elapsed_ms pressure_events worst_rx_gap_ms wifi_losses wifi_reason""".split()
 STAGES = ('setup', 'connect', 'challenge', 'verify', 'join', 'offer', 'answer')
 FORMAT = struct.Struct('<' + 'I'*len(FIELDS))
+NATURAL = FIELDS + 'actions mood planned displayed movements'.split()
+NATURAL_FORMAT = struct.Struct('<' + 'I'*len(NATURAL))
 LOG = logging.getLogger('stackchan.metrics')
 LOG.propagate = False
 
@@ -29,15 +31,21 @@ def record(**values):
                              **values), separators=(',', ':')))
 
 
-def receive(data):
-    if len(data) != 960 or data[:4] != b'T084' or any(data[4+FORMAT.size:]):
+def receive(data, context=None):
+    fields, layout = (NATURAL, NATURAL_FORMAT) if data[:4] == b'T093' else (FIELDS, FORMAT)
+    if len(data) != 960 or data[:4] not in (b'T084',b'T093') or any(data[4+layout.size:]):
         return False
-    values = dict(zip(FIELDS, FORMAT.unpack_from(data, 4)))
+    values = dict(zip(fields, layout.unpack_from(data, 4)))
     if values['failure_stage'] >= len(STAGES) or values['attenuation'] > 127:
         return False
     values['rssi'] = -values.pop('attenuation')
     values['failure_rssi'] = -values.pop('failed_attenuation')
     values['failure_stage'] = STAGES[values['failure_stage']] if values['failures'] else None
+    if fields is NATURAL:
+        if values['actions']>1 or values['mood']>=11:
+            return False
+        if context is not None:
+            context.device(values)
     record(event='sample', **values)
     return True
 

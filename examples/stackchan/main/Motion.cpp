@@ -284,6 +284,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   out[0] = 0;
   const uint32_t epoch = cancel_epoch.load();
   face::Gesture gesture = face::Gesture::None;
+  unsigned amplitude = 100, hold_ms = 0;
 #ifdef STACKCHAN_FACE
   if (!strcmp(name, "set_expression")) {
     face::Expression request;
@@ -299,7 +300,17 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     ESP_LOGI(TAG, "Expression=%s intensity=%u duration_ms=%u gesture=%u",
              face::palette[unsigned(request.mood)].name, request.intensity,
              request.duration, unsigned(request.gesture));
+    if (request.gesture == face::Gesture::ListenNext) {
+      ++face::planned;
+      snprintf(out, cap, "Silent face queued for next user turn. No movement or spoken confirmation.");
+      return ESP_OK;
+    }
     gesture = request.gesture;
+#ifdef STACKCHAN_HYBRID
+    amplitude = request.intensity;
+    hold_ms = request.duration;
+    if (!amplitude) gesture = face::Gesture::None;
+#endif
     if (gesture == face::Gesture::None || !face::gestures_enabled.load()) {
       snprintf(out, cap, "Expression accepted. %s",
                gesture == face::Gesture::None ? "No gesture requested."
@@ -384,18 +395,31 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
                                          target.yaw, target.pitch))
     return ESP_ERR_NOT_SUPPORTED;
   int start_y = yaw.position, start_p = pitch.position;
+#ifdef STACKCHAN_HYBRID
+  const bool verify_nod = face::is_nod(gesture);
+#else
+  constexpr bool verify_nod = false;
+#endif
+#ifdef STACKCHAN_FACE
+  const int origin = start_p;
+  int bottom = origin, raised = origin;
+#endif
   face::Path path;
   if (acting) {
     path = face::gesture_path(gesture, {start_y, start_p}, yaw_zero, pitch_zero,
-                              servo_min, servo_max);
+                              servo_min, servo_max, amplitude, verify_nod);
     if (!path.count) {
-      snprintf(out, cap, "Expression accepted. Gesture skipped near travel limit.");
+      snprintf(out, cap, "Face only. Gesture skipped: travel limit. Measured yaw=%.2f pitch=%.2f deg. Do not retry or auto-center.",
+               current_yaw, current_pitch);
       return ESP_OK;
     }
   } else {
     path.points[path.count++] = {raw(target.yaw, yaw_zero),
                                  raw(target.pitch, pitch_zero)};
   }
+  const auto segment_ms = [&](int y, int p) {
+    return acting ? face::gesture_duration(y, p, amplitude, hold_ms) : duration_ms(y, p);
+  };
   unsigned total = 0;
   face::Point previous{start_y, start_p};
   for (unsigned i = 0; i < path.count; ++i) {
@@ -405,7 +429,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
       snprintf(out, cap, "Requested pose exceeds the servo's stored position limits.");
       return ESP_ERR_INVALID_ARG;
     }
-    total += duration_ms(end.yaw - previous.yaw, end.pitch - previous.pitch);
+    total += segment_ms(end.yaw - previous.yaw, end.pitch - previous.pitch);
     previous = end;
   }
   if (total > 3500) {
@@ -423,7 +447,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   const int64_t began = esp_timer_get_time();
   for (unsigned i = 0; ok && !stopped() && i < path.count; ++i) {
     const int end_y = path.points[i].yaw, end_p = path.points[i].pitch;
-    const unsigned duration = duration_ms(end_y - start_y, end_p - start_p);
+    const unsigned duration = segment_ms(end_y - start_y, end_p - start_p);
     const auto segment_start = esp_timer_get_time();
     unsigned cycle = 0;
     while (ok && !stopped()) {
@@ -451,6 +475,16 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     }
     settle_timeout = ok && settled < 3;
     ok = ok && settled >= 3;
+#ifdef STACKCHAN_FACE
+    if (verify_nod && ok) {
+      if (i == 0) bottom = pitch.position;
+      if (i == 1) raised = pitch.position;
+    }
+#endif
+    if (acting && ok)
+      ESP_LOGI(TAG, "Gesture=%u segment=%u from_raw=%d,%d target_raw=%d,%d measured_raw=%d,%d",
+               unsigned(gesture), i + 1, start_y, start_p, end_y, end_p,
+               yaw.position, pitch.position);
     start_y = end_y;
     start_p = end_p;
   }
@@ -481,6 +515,25 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   if (acting) {
 #ifdef STACKCHAN_FACE
     tracking::yield_head();
+    if (verify_nod) {
+      vTaskDelay(pdMS_TO_TICKS(150));
+      if (stopped()) {
+        snprintf(out, cap, "Nod verification cancelled. Torque released.");
+        return ESP_ERR_INVALID_STATE;
+      }
+      if (!measured(yaw, pitch)) {
+        release(true);
+        feedback_error(out, cap, yaw, pitch);
+        return ESP_FAIL;
+      }
+      ESP_LOGI(TAG, "Nod origin=%d bottom=%d raised=%d released=%d",
+               origin, bottom, raised, pitch.position);
+      if (!face::nod_complete(origin, bottom, raised, pitch.position)) {
+        snprintf(out, cap, "Nod incomplete. Torque released. Do not retry or auto-center.");
+        return ESP_FAIL;
+      }
+    }
+    ++face::movements;
 #endif
     snprintf(out, cap, "Expression accepted. Gesture sequence completed, torque released.");
   } else
@@ -539,6 +592,9 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
 #endif
   const auto result = perform(nullptr, name, arguments, out, cap, cancelled, context);
 #ifdef STACKCHAN_FACE
+  // Only the controller's fixed response, never the caller's tool arguments.
+  if (name && !strcmp(name, "set_expression") && arguments && out && cap >= 128 && cancelled)
+    ESP_LOGI(TAG, "Expression result=%s %s", esp_err_to_name(result), out);
   if (name && strcmp(name, "get_head_pose") && strcmp(name, "set_expression"))
     tracking::yield_head();
 #endif

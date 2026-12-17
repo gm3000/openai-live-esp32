@@ -1,4 +1,6 @@
-[当前版本 V0.8.4 无线监控、弱网恢复与灰度 JPEG](WIRELESS.md) · [V0.8.0 基准记录](BENCHMARK.md)
+[V0.9.3 自然交互、倾听反馈与动作验证](NATURAL.md)
+
+[V0.8.4 无线监控、弱网恢复与灰度 JPEG](WIRELESS.md) · [V0.8.0 基准记录](BENCHMARK.md)
 # StackChan V0.6.5 直连语音、动作、拍照与联网搜索
 
 机器人用原版 Live SDK 建立 GPT-Live 1.1 会话，直接通过 WebRTC 传输 Opus、字幕和工具事件。Mac mini 负责创建会话，并在开启追踪后通过独立加密连接做人脸检测。现有透明代理、静态 IP、网关和唯一 DNS 不变。若 Mac mini 作为家庭网络网关离线，直连也会受影响。

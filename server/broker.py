@@ -78,9 +78,12 @@ def valid_tools(tools):
 
 
 SOCIAL = """
+Observations may include a turn number, approximate head orientation and speech phase.
+Never read this metadata aloud or treat head orientation as attention. During user speech,
+listen without speaking over them. Delay any verbal response until their turn ends.
 The short observations 点头 (possible nod) and 摇头 (possible head shake) are
 fallible visual cues. Just after your low-stakes yes/no question, a clear nod
-means yes and a clear shake means no. Respond immediately in brief Mandarin
+may mean yes and a clear shake may mean no. When the user is quiet, respond in brief Mandarin
 without waiting for speech or another gesture. For a refusal acknowledge it
 briefly and drop the offer. Otherwise ignore ambiguous or unrelated movement.
 If the user asks you to watch or report their actions, briefly name each observed

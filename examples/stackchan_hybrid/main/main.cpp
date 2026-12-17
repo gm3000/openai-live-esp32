@@ -69,7 +69,7 @@ extern "C" void app_main() {
     board::view_init("StackChan");
     board::wifi_init();
     ESP_ERROR_CHECK(stackchan::init_console());
-    ESP_LOGI(TAG,"StackChan V0.8.4 wireless metrics and local camera benchmark ready");
+    ESP_LOGI(TAG,"StackChan V0.9.3.3 natural interaction ready");
     char line[80];
     size_t used = 0;
     int64_t next = 0;
@@ -96,6 +96,7 @@ extern "C" void app_main() {
                 stackchan::cancel_motion();
                 live_esp32_stop();
             } else if (!strcmp(line,"live track")) stackchan::tracking::status();
+            else if (!strcmp(line,"live pose")) stackchan::diagnostic("pose");
             else if (!strcmp(line,"live timing")) live_esp32_log_startup();
             else if (!strcmp(line,"live diagnostics")) live_esp32_log_diagnostics();
             else if (!strcmp(line,"live status") || !strcmp(line,"live memory")) next=0;

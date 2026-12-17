@@ -269,7 +269,7 @@ def track_only(stream, channel, sid=None, social=None):
                 message = channel.unpack(packet)
                 if not message or message[0] != EVENT:
                     return
-                if metrics.receive(message[1]):
+                if metrics.receive(message[1], observer.context if observer else None):
                     deadline = now+3
                     continue
                 if message[1][:1] not in (b'V', b'J'):
@@ -281,7 +281,8 @@ def track_only(stream, channel, sid=None, social=None):
                 stream.send(channel.pack(EVENT, result))
                 if observer:
                     observer.observe(result[5], now, tracker.pose, int.from_bytes(result[8:10], 'big'),
-                                     detail_only=tracker.pose is None and tracker.image_for_detail is not None)
+                                     detail_only=tracker.pose is None and tracker.image_for_detail is not None,
+                                     geometry=tracker.geometry)
                     if details:
                         image, tracker.image_for_detail = tracker.image_for_detail, None
                         if image is None:
@@ -352,7 +353,7 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                     sid = None
                     if social:
                         from sideband import Budget
-                        budget = Budget(gestures, multimodal)
+                        budget = Budget(gestures, multimodal, contextual=multimodal)
                         sid = exchange(stream, channel, EVENT, social=True)
                     else:
                         sid = exchange(stream, channel, EVENT)

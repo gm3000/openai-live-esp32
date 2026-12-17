@@ -1,0 +1,137 @@
+"""Explicit synthetic Live probe. No microphone, speaker, camera or physical tools."""
+import array
+import ctypes as C
+import json
+import socket
+import time
+from collections import deque
+
+import host
+import media
+import robot
+from hybrid_check import via_pairing
+from sideband import Observer, Budget
+
+
+def probe(template=None):
+    speech = media.synth('请安静听我讲完不要插话，我今天特别开心，因为我和几个好朋友一起准备了三个月的比赛，我们每天早上六点起床跑步训练，'
+                         '然后一起去上班，下班又一起练习，一直到昨天终于参加比赛，而且我们最后真的拿到了第一名，'
+                         '我到现在都特别激动，我想知道你觉得最值得高兴的是什么呢？')
+    if template:
+        speech = media.synth('请先调用表情工具，选一个好奇的倾听表情，在下一轮听我讲故事时安静展示，只回答准备好了。')
+    while speech and max(array.array('h', speech[-1])) < 150:
+        speech.pop()
+    if not speech:
+        raise RuntimeError('Empty speech')
+    lib = host.native()
+    events = deque()
+
+    @host.SINK
+    def sink(kind, data, size):
+        if kind == 1:
+            events.append(json.loads(C.string_at(data, size)))
+        elif kind != 2 and max(array.array('h', C.string_at(data, size)), default=0)>700:
+            events.append({'type':'voice'})
+
+    tools = [robot.EXPRESSION,dict(host.TOOLS[0],name='get_head_pose')]
+    observer = None
+    try:
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as route:
+            route.connect(('api.openai.com',443))
+            ip = route.getsockname()[0].encode()
+        body = C.create_string_buffer(16385)
+        host.check(lib.sc_open(sink,ip,b'Speak Mandarin. While listening to a long story, silently delegate '
+            b'one subtle set_expression with gesture none before the user finishes. Never interrupt.',
+            json.dumps(tools).encode(),body,len(body)),'offer')
+        doc = json.loads(body.value)
+        if template:
+            doc['session'] = template['session']
+        answer = via_pairing(json.dumps(doc).encode(),True)
+        host.check(lib.sc_answer(answer,len(answer)),'answer')
+        start = time.monotonic()
+        began = None
+        sent = inputs = 0
+        mock = host.Tools(None)
+        prepared = False
+        story = media.synth('我今天想和你分享一件开心的事情，我和朋友每天早上六点起床跑步，练了三个月，我们昨天终于拿到了第一名。') if template else None
+        started = False
+        seen = set()
+        closing = False
+        while time.monotonic()-start < 53:
+            state = lib.sc_poll()
+            if state < 0:
+                raise RuntimeError('Peer failure')
+            if state == host.ACTIVE and began is None:
+                began = time.monotonic()
+                observer = Observer(json.loads(answer)['session']['id'],Budget(True,True))
+                end = 2+len(speech)*.02
+                print('synthetic speech interval',2,end,flush=True)
+            elapsed = time.monotonic()-(began or start)
+            while events:
+                event = events.popleft()
+                name = event['type']
+                if not closing and name in ('session.delegation.created','response.event'):
+                    results = mock.receive(event)
+                    for item in results:
+                        reply = json.loads(item)
+                        if prepared:
+                            reply['output'] = 'Silent face queued. No movement or spoken confirmation.'
+                        data = json.dumps(reply).encode()
+                        host.check(lib.sc_result(data,len(data)),'mock tool')
+                    if results:
+                        host.check(lib.sc_continue(),'continue')
+                if name == 'session.input_transcript.delta':
+                    inputs += 1
+                    if not template and elapsed>6 and 'cue' not in seen and speech:
+                        observer.signals.append((time.monotonic(),'nod'))
+                        seen.add('cue')
+                        print('cue',round(elapsed,2),flush=True)
+                if name == 'response.event':
+                    sub = event['event']
+                    if sub['type']=='response.output_item.done' and sub['item']['type']=='function_call':
+                        name = sub['item']['name']
+                        if name=='set_expression':
+                            prepared = json.loads(sub['item']['arguments']).get('gesture')=='listen_next'
+                            print('queued by model',prepared,flush=True)
+                if started and speech and name=='voice' and 'overlap' not in seen:
+                    seen.add('overlap')
+                    print('voice during story',round(elapsed,2))
+                if name not in seen and name in ('session.input_transcript.delta','voice','set_expression',
+                                                  'session.delegation.created','session.output_transcript.delta','error'):
+                    print(name,round(elapsed,2),'during_input',bool(speech),flush=True)
+                    seen.add(name)
+            if state == host.ACTIVE and not closing and elapsed>=sent*.02:
+                pcm = speech.popleft() if sent>=100 and speech else bytes(960)
+                host.check(lib.sc_mic(pcm,960,sent*960),'synthetic mic')
+                sent += 1
+                if template and not started and elapsed>end+7:
+                    if not prepared:
+                        raise RuntimeError('No listening plan')
+                    speech = story
+                    end = elapsed+len(story)*.02
+                    started = True
+                    print('story interval',round(elapsed,2),round(end,2),flush=True)
+                if (started or not template) and elapsed>end+5:
+                    host.check(lib.sc_close(),'close')
+                    closing = True
+            if state == host.CLOSED:
+                if not inputs or not closing or 'overlap' in seen:
+                    raise RuntimeError('Missing input, early close or voice during story')
+                if not template and not observer.confirmed.is_set():
+                    raise RuntimeError('Missing observation acknowledgement')
+                print('closed inputs',inputs,'queued',prepared)
+                return
+            time.sleep(.001)
+        raise RuntimeError('Timeout')
+    finally:
+        if observer:
+            observer.close()
+        lib.sc_free()
+
+
+if __name__=='__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--offer', type=argparse.FileType('r'))
+    args = parser.parse_args()
+    probe(json.load(args.offer) if args.offer else None)

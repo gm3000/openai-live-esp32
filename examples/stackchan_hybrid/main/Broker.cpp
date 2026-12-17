@@ -182,11 +182,14 @@ bool report(Exchange &e) {
         vision_misses.load(),fallback_frames.load(),unsigned(voice_load.load()),
         pairing_ms.load(),failures.load(),last_failure.load(),last_failure_ms.load(),
         failed_attenuation.load(),last_attempt_ms.load(),pressure_events.load(),
-        worst_gap.load(),wifi_losses.load(),wifi_reason.load()
+        worst_gap.load(),wifi_losses.load(),wifi_reason.load(),
+        stackchan::face::gestures_enabled.load(),stackchan::face::lighting.load() & 255u,
+        stackchan::face::planned.load(),stackchan::face::displayed.load(),
+        stackchan::face::movements.load()
     };
-    static_assert(sizeof fields+4<=lan::Frame);
+    static_assert(sizeof fields == 44 * 4 && sizeof fields+4<=lan::Frame);
     memset(e.plain,0,sizeof e.plain);
-    memcpy(e.plain,"T084",4);
+    memcpy(e.plain,"T093",4);
     memcpy(e.plain+4,fields,sizeof fields); // ESP32-S3 little endian
     e.deadline = ms()+250;
     return sc_seal(e.channel,lan::Event,e.plain,lan::Frame,e.wire)==lan::Max &&

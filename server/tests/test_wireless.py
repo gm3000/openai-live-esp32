@@ -98,3 +98,25 @@ def test_recent_rotated(tmp_path):
     assert list(metrics.recent(tmp_path,10))[-1]['fps']==6
     put('metrics.jsonl',200,0)
     assert 'fps' not in list(metrics.recent(tmp_path,10))[-1]
+
+
+def test_natural_state(monkeypatch):
+    from conversation import Conversation
+    c = Conversation()
+    rows = []
+    monkeypatch.setattr(metrics,'record',lambda **fields: rows.append(fields))
+    fields = dict(actions=0,mood=3,tracking=1,planned=1,displayed=1,movements=0)
+
+    def sample():
+        return (b'T093'+metrics.NATURAL_FORMAT.pack(*(fields.get(k,0) for k in metrics.NATURAL))).ljust(960,b'\0')
+
+    assert len(metrics.NATURAL)==44
+    assert metrics.receive(sample(), c)
+    assert rows[0]['displayed']==1
+    assert c.snapshot(2)['robot']==dict(actions=0,mood=3,tracking=1,speaking=0)
+    assert '动作关' in c.annotate(2,2.1,('smile',))
+    fields['actions']=2
+    assert not metrics.receive(sample(), c)
+    assert len(rows)==1
+    c.activity('session.closed',3)
+    assert not c.snapshot(4)['robot']

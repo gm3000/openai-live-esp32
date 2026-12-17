@@ -7,7 +7,7 @@
 #include "Battery.hpp"
 #include <cstdio>
 #include "StatusIcons.hpp"
-#include "ExpressionTool.hpp"
+#include "ExpressionBlend.hpp"
 #include "LiveFonts.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -28,6 +28,7 @@ AgentIcon session_state = AgentIcon::Ready;
 EyeIcon eye_state = EyeIcon::Closed;
 Animation anim;
 Override model;
+Listening listening;
 lv_obj_t *gesture_text, *camera_button, *camera_text;
 lv_obj_t *charge_text, *meter, *fill, *toggle, *network, *indicators, *handle;
 lv_obj_t *bolt, *wifi_bands[3], *wifi_dot, *wifi_state;
@@ -276,15 +277,25 @@ void frame(lv_timer_t *) {
   hybrid::speaking.store(anim.mode == Mode::Speaking);
 #endif
   const auto incoming = pending.exchange(0);
-  if (chat_active.load())
-    model.accept(incoming, now);
-  else
+  if (!chat_active.load()) {
     model = {};
-  const Mood mood = expression(now);
+    listening = {};
+  } else if (incoming) {
+    listening.queue(incoming, now);
+    if (!listening.value) model.accept(incoming, now);
+  }
+  if (model.gesture == Gesture::ListenNext && anim.mode == Mode::Speaking)
+    model = {};
+  const Mood target = expression(now);
   const bool directed = chat_active.load() && model.valid(now);
-  const unsigned strength = directed ? model.intensity : 100;
+  static Blend blend;
+  const bool live_face = chat_active.load() && !preview;
+  blend.step(now, target, directed ? model.intensity : 0, live_face);
+  const Mood mood = live_face ? (blend.amount ? blend.mood : Mood::Calm) : target;
+  const unsigned strength = live_face ? blend.amount : 100;
+  const auto mix = [strength](int rest, int goal) { return Blend::mix(rest, goal, strength); };
   lighting.store(unsigned(mood) | (preview ? preview_bit : 0) |
-                     (directed ? (strength + 1) << 9 : 0),
+                     (live_face && strength ? (strength + 1) << 9 : 0),
                  std::memory_order_relaxed);
   if (!visible)
     return;
@@ -297,20 +308,25 @@ void frame(lv_timer_t *) {
   const bool asleep = mood == Mood::Sleep, sleepy = mood == Mood::Sleepy;
   const bool surprise = mood == Mood::Surprise;
   static unsigned last_strength = 100;
-  const bool changed = shown != mood || strength != last_strength;
-  last_strength = strength;
+  const bool changed = shown != mood;
+  if (changed || strength != last_strength) {
+    last_strength = strength;
+    for (auto *cheek : cheeks) {
+      const int opacity = shy || joy ? 255 : sad || asleep ? 65 : cheek_opacity;
+      lv_obj_set_style_bg_opa(cheek, mix(cheek_opacity, opacity), 0);
+      lv_obj_set_width(cheek, mix(32, shy ? 44 : 32));
+    }
+    lv_obj_set_style_text_opa(mark, strength * 255 / 100, 0);
+    lv_obj_set_style_bg_opa(tear, strength * 255 / 100, 0);
+    const int arc = mix(35, sad ? 35 : joy ? 17 : 35);
+    lv_arc_set_bg_angles(smile, sad ? 215 : arc, sad ? 325 : 180 - arc);
+  }
   if (changed) {
     shown = mood;
     ESP_LOGI("Face", "expression=%s preview=%d", palette[unsigned(mood)].name, preview);
-    for (auto *cheek : cheeks) {
-      const int opacity = shy || joy ? 255 : sad || asleep ? 65 : cheek_opacity;
-      lv_obj_set_style_bg_opa(cheek, opacity * (30 + strength * 7 / 10) / 100, 0);
-      lv_obj_set_width(cheek, shy ? 44 : 32);
-    }
     lv_label_set_text(mark, confused ? "?" : surprise ? "!" : asleep ? "z Z" :
                             sleepy ? "z" : curious ? "?" : "");
     lv_obj_set_style_text_color(mark, lv_color_hex(asleep ? 0xbba5ff : palette[unsigned(mood)].rgb), 0);
-    lv_arc_set_bg_angles(smile, sad ? 215 : 35, sad ? 325 : 145);
   }
   const int extra = drawer.offset * 27 / 64;
   lv_obj_set_y(mark, 27 + extra);
@@ -319,26 +335,37 @@ void frame(lv_timer_t *) {
   const auto gaze = tracking::eyes();
   static int dx = 0, dy = 0;
   const int speed = following ? 4 : 2;
-  dx += std::clamp((following ? gaze.x : anim.gaze) - dx, -speed, speed);
+  const int glance = directed ? lead(model.gesture, now-model.start, model.intensity) : 0;
+  dx += std::clamp((glance ? glance : following ? gaze.x : anim.gaze) - dx, -speed, speed);
   dy += std::clamp((following ? gaze.y : anim.lift) - dy, -speed, speed);
-  const int lift = thinking ? -8 : shy || sad ? 6 : dy;
+  const int lift = mix(dy, thinking ? -8 : shy || sad ? 6 : dy);
+  const auto arch = smile_eyes(mood, strength, anim.openness);
+  static SmileEyes previous_arch{};
   for (int i = 0; i < 2; ++i) {
-    const int x = (i ? 223 : 97) + dx + (shy ? -7 : 0);
-    const int y = 72 + bob + lift + (confused ? (i ? -9 : 6) : 0);
+    const int x = (i ? 223 : 97) + dx + mix(0, shy ? -7 : 0);
+    const int y = 72 + bob + lift + mix(0, confused ? (i ? -9 : 6) : 0);
     const int span = asleep ? 0 : sleepy ? 7 : shy ? 12 : sad ? 18 :
                      surprise ? 47 : curious ? (i ? 43 : 22) :
                      confused ? (i ? 16 : 32) : standby ? 27 : 37;
-    const int height = 4 + span * anim.openness / 100;
-    const int width = surprise ? 39 : asleep || sleepy ? 34 : 26;
-    const bool curved = joy && anim.openness > 36;
-    show(eyes[i], !curved);
-    show(arches[i], curved);
+    const int height = 4 + mix(37, joy ? 10 : span) * anim.openness / 100;
+    const int width = mix(26, surprise ? 39 : asleep || sleepy ? 34 : 26);
+    if (arch.opacity != previous_arch.opacity) {
+      lv_obj_set_style_bg_opa(eyes[i], 255 - arch.opacity, 0);
+      lv_obj_set_style_arc_opa(arches[i], arch.opacity, LV_PART_MAIN);
+    }
+    if (arch.opacity && arch.half_angle != previous_arch.half_angle)
+      lv_arc_set_bg_angles(arches[i], 270 - arch.half_angle, 270 + arch.half_angle);
+    if (arch.opacity && arch.stroke != previous_arch.stroke)
+      lv_obj_set_style_arc_width(arches[i], arch.stroke, LV_PART_MAIN);
+    show(eyes[i], arch.opacity < 255);
+    show(arches[i], arch.opacity > 0);
     lv_obj_set_pos(arches[i], x - 21, y - 10);
     lv_obj_set_size(eyes[i], width, height);
     lv_obj_set_pos(eyes[i], x - width / 2, y - height / 2);
-    lv_obj_set_pos(cheeks[i], x - (shy ? 22 : 16) + (i ? 14 : -14), 103 + bob);
+    lv_obj_set_pos(cheeks[i], x - mix(16, shy ? 22 : 16) + (i ? 14 : -14), 103 + bob);
   }
-  show(tear, sad);
+  previous_arch = arch;
+  show(tear, sad && strength > 35);
   if (sad)
     lv_obj_set_pos(tear, 229 + dx, 88 + bob + (now % 1300) / 100);
   const int gap = anim.mouth;
@@ -348,10 +375,10 @@ void frame(lv_timer_t *) {
     spoke = false;
   if (gap || anim.mode == Mode::Speaking)
     spoke = true;
-  const bool round = !spoke && (surprise || curious || confused || mood == Mood::Laugh);
+  const bool round = !spoke && strength >= 30 && (surprise || curious || confused || mood == Mood::Laugh);
   show(round_lip, round);
   if (round) {
-    const int size = surprise ? 23 : mood == Mood::Laugh ? 29 : 12;
+    const int size = mix(6, surprise ? 23 : mood == Mood::Laugh ? 29 : 12);
     lv_obj_set_size(round_lip, mood == Mood::Laugh ? 46 : size, size);
     lv_obj_set_pos(round_lip, mood == Mood::Laugh ? 137 : 160 - size / 2,
                    112 + bob - size / 2);
@@ -359,14 +386,15 @@ void frame(lv_timer_t *) {
   show(smile, !gap && !round);
   show(mouth, gap);
   if (gap) {
-    lv_obj_set_size(mouth, 30 + gap / 2, 7 + gap);
-    lv_obj_set_pos(mouth, 145 - gap / 4, 106 + bob - gap / 3);
-    lv_obj_set_pos(tongue, 6 + gap / 4, gap);
+    const int widen = joy ? mix(0, 10) : 0;
+    lv_obj_set_size(mouth, 30 + gap / 2 + widen, 7 + gap);
+    lv_obj_set_pos(mouth, 145 - gap / 4 - widen / 2, 106 + bob - gap / 3);
+    lv_obj_set_pos(tongue, 6 + gap / 4 + widen / 2, gap);
   } else {
     lv_obj_set_pos(smile, 137, (sad ? 106 : 75) + bob);
   }
   for (int i = 0; i < 3; ++i) {
-    show(dots[i], thinking);
+    show(dots[i], thinking && strength >= 30);
     if (thinking)
       lv_obj_set_pos(dots[i], 253 + 11 * i, 38 + extra - ((now / 200) % 3 == unsigned(i) ? 5 : 0));
   }
@@ -539,9 +567,16 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   connecting = !online || (s.busy && !active);
   standby = s.standby;
   tool = s.tool_busy || s.photo_busy;
-  if (active && last_revision != s.transcript_revision && s.transcript_has_text &&
-      s.transcript_speaker == LIVE_SPEAKER_USER)
-    anim.user_words(now);
+  const bool delta = active && last_revision != s.transcript_revision && s.transcript_has_text;
+  const bool user = delta && s.transcript_speaker == LIVE_SPEAKER_USER;
+  if (user) anim.user_words(now);
+  const bool output = (delta && !user) || anim.mode == Mode::Speaking;
+  const auto feedback = listening.update(now, chat_active.load(), user, output);
+  if (feedback && !tool && !pending.load()) {
+    model.accept(feedback, now);
+    ++displayed;
+    ESP_LOGI("Face", "Silent listening expression=%s", palette[unsigned(model.mood)].name);
+  }
   last_revision = s.transcript_revision;
   if (ended_notice && online)
     caption(s.webrtc_lost ?
