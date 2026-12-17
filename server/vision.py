@@ -43,6 +43,7 @@ class Tracker:
         if detector is detect_pose:
             LIB.sc_detect_pose.argtypes = LIB.sc_detect.argtypes + [C.POINTER(C.c_double)]
             LIB.sc_detect_pose.restype = C.c_int
+        self.preview = None
         self.shared = False
         self.frame = None
         self.pose = None
@@ -89,7 +90,10 @@ class Tracker:
             self.reset()
 
     def infer(self, jpeg, data):
-        return self.detector(decode_jpeg(data) if jpeg else data)
+        pixels = decode_jpeg(data) if jpeg else data
+        if jpeg and self.preview:
+            self.preview(data, pixels)
+        return self.detector(pixels)
 
     def poll(self, now):
         self.frame = None

@@ -1,4 +1,7 @@
-[V0.12.1 场景、空间感知和看物授权](../examples/stackchan_hybrid/SPATIAL.md)
+[V0.18.4 视觉文字预注入](LIVE_HINTS.md)
+[V0.18.0 本地按需视觉问答](LOCAL_VQA.md)
+[V0.17.5 本地视觉与通话](VISUAL_CONTEXT.md)
+[V0.14.0 视觉工具模式](../examples/stackchan_hybrid/SPATIAL.md)
 
 [V0.9.3 自然交互、倾听反馈与动作验证](../examples/stackchan_hybrid/NATURAL.md)
 

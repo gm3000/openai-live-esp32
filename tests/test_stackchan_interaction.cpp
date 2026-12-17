@@ -18,6 +18,7 @@ int main(int argc, char **argv) {
         assert(live_tools::declared(wire, name));
     }
     assert(live_tools::declared(wire, "capture_photo"));
+    assert(!live_tools::declared(wire, "get_current_view"));
     for (const char *name : {"capture_photo", "web_search", "local_follow", "drive", ""})
         assert(!hybrid::allowed(name));
     assert(!hybrid::allowed(nullptr));

@@ -113,6 +113,9 @@ void camera_switch(lv_event_t *event) {
       tracking::enable(false);
   } else if (!camera_was_on && !preview) {
     rest_start = ms();
+#ifdef STACKCHAN_HYBRID
+    if (!busy && tracking::available) hybrid::local_camera = true;
+#endif
     tracking::enable(true);
   }
 }
@@ -190,6 +193,12 @@ void gesture(lv_event_t *e) {
     return;
   }
   if (dx < 14 && dy < 14) {
+#ifdef STACKCHAN_HYBRID
+    if (!full && tracking::enabled && down.y < 34 && down.x >= 42 && down.x < 74) {
+      tracking::enable(false);
+      return;
+    }
+#endif
     if (!full && busy && in_stop_target(down.x, down.y) && in_stop_target(up.x, up.y)) {
       tracking::enable(false);
       live_esp32_stop();
@@ -558,6 +567,9 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   // Return to the face so the camera indicator and off control are visible.
   if (!s.active || !active || tracking::enabled.load())
     full = false;
+#ifdef STACKCHAN_HYBRID
+  if (s.busy && hybrid::local_camera) tracking::enable(false);
+#endif
   busy = s.busy;
   if (busy && preview) {
     preview = false;
@@ -653,8 +665,13 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   show(touch, available);
 #ifdef STACKCHAN_TERMINAL
   show(toggle, available && !full && busy);
+#ifdef STACKCHAN_HYBRID
+  show(camera_button, available && !full && (live || (!busy && !preview && online)));
+  show(tracking_icon, live || tracking::enabled.load());
+#else
   show(camera_button, available && !full && live);
   show(tracking_icon, live);
+#endif
 #else
   show(camera_button, available && !full && !s.photo_busy);
 #endif
@@ -727,10 +744,10 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   visible = next;
   show(panel, visible);
 #ifdef STACKCHAN_HYBRID
-  if (!visible || !tracking::enabled.load()) {
+  if (!visible || (hybrid::view.indicator() && !tracking::enabled.load())) {
     if (hybrid::view.state.load()) hybrid::view.stop();
   }
-  const bool watching = hybrid::view.state.load() != hybrid::ViewConsent::Off;
+  const bool watching = hybrid::view.indicator();
   show(view_indicator,watching);
   if (watching) hybrid::view.shown();
 #endif

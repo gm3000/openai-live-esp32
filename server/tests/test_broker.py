@@ -86,7 +86,8 @@ def test_hybrid_tool_policy(name):
 
 
 @pytest.mark.parametrize('batch_size', [1, 3])
-def test_paired_vision_only(batch_size):
+@pytest.mark.parametrize('purpose', [lan.VISION, lan.LOCAL_VISION])
+def test_paired_vision_only(batch_size, purpose):
     secret = os.urandom(32)
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -102,7 +103,7 @@ def test_paired_vision_only(batch_size):
             assert lan.valid(secret, challenge, b'A'+nonce, 65)
             ch = lan.Channel(secret, challenge[1:33], False)
             try:
-                stream.send(ch.pack(lan.VISION))
+                stream.send(ch.pack(purpose))
                 records = [ch.pack(lan.EVENT, (b'Vtest'+bytes([part])).ljust(960, b'\0'))
                            for part in range(21)]
                 for start in range(0, len(records), batch_size):

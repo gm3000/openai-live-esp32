@@ -22,6 +22,33 @@ case "${2:-}" in
   hybrid-context) remote='.local/share/stackchan-host/v073' ;;
   hybrid-gestures) remote='.local/share/stackchan-host/v074' ;;
   hybrid-fast) remote='.local/share/stackchan-host/v0741' ;;
+  hybrid-view-limits) remote='.local/share/stackchan-host/v0141'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-visual-tool) remote='.local/share/stackchan-host/v0140'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-view-result) remote='.local/share/stackchan-host/v0136'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-view-ready) remote='.local/share/stackchan-host/v0135'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-followup) remote='.local/share/stackchan-host/v0134'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-responsive-view) remote='.local/share/stackchan-host/v0133'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-demand) remote='.local/share/stackchan-host/v0132'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-feedback) remote='.local/share/stackchan-host/v0131'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
+  hybrid-proactive) remote='.local/share/stackchan-host/v0130'
+    bash fetch_objects.sh
+    files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
   hybrid-center) remote='.local/share/stackchan-host/v0126'
     bash fetch_objects.sh
     files+=(gestures.py perception.py scene_check.py listening_check.py build/YOLOv3FP16.mlmodel) ;;
@@ -51,7 +78,7 @@ case "${2:-}" in
     files+=(gestures.py perception.py scene_check.py) ;;
   hybrid-responsive) remote='.local/share/stackchan-host/v0742' ;;
 esac
-if [[ "$remote" == */v07* || "$remote" == */v084 || "$remote" == */v093 || "$remote" == */v0121 || "$remote" == */v0122 || "$remote" == */v0123 || "$remote" == */v0124 || "$remote" == */v0125 || "$remote" == */v0126 ]]; then
+if [[ "$remote" == */v07* || "$remote" == */v084 || "$remote" == */v093 || "$remote" == */v0121 || "$remote" == */v0122 || "$remote" == */v0123 || "$remote" == */v0124 || "$remote" == */v0125 || "$remote" == */v0126 || "$remote" == */v0130 || "$remote" == */v0131 || "$remote" == */v0132 || "$remote" == */v0133 || "$remote" == */v0134 || "$remote" == */v0135 || "$remote" == */v0136 || "$remote" == */v0140 || "$remote" == */v0141 ]]; then
   if [[ "$remote" == */v074* ]]; then files+=(gestures.py); fi
   wheel=build/sideband/websockets-15.0.1-py3-none-any.whl
   test -f "$wheel" || .venv/bin/python -m pip download --no-deps --only-binary=:all: --platform any -d build/sideband websockets==15.0.1
@@ -64,6 +91,6 @@ COPYFILE_DISABLE=1 tar -cf - "${files[@]}" | remote_run "cd $remote; tar -xf -"
 shasum -a 256 "${files[@]}" | remote_run "cd $remote; shasum -a 256 -c -; test -x .venv/bin/python || python3 -m venv --without-pip .venv; .venv/bin/python -c 'import host, lan; host.native()'"
 remote_run 'cd ~/.config/openai-live-esp32; test ! -L terminal.key; if test -e terminal.key; then cmp -s - terminal.key; else set -C; cat >terminal.key; fi; chmod 600 terminal.key' <"$pair"
 remote_run "cd $remote; .venv/bin/python -c 'import lan; lan.key(); print(\"pair verified\")'"
-if [[ "$remote" == */v07* || "$remote" == */v084 || "$remote" == */v093 || "$remote" == */v0121 || "$remote" == */v0122 || "$remote" == */v0123 || "$remote" == */v0124 || "$remote" == */v0125 || "$remote" == */v0126 ]]; then
+if [[ "$remote" == */v07* || "$remote" == */v084 || "$remote" == */v093 || "$remote" == */v0121 || "$remote" == */v0122 || "$remote" == */v0123 || "$remote" == */v0124 || "$remote" == */v0125 || "$remote" == */v0126 || "$remote" == */v0130 || "$remote" == */v0131 || "$remote" == */v0132 || "$remote" == */v0133 || "$remote" == */v0134 || "$remote" == */v0135 || "$remote" == */v0136 || "$remote" == */v0140 || "$remote" == */v0141 ]]; then
   remote_run "cd $remote; .venv/bin/python -c 'import zipfile, sysconfig; zipfile.ZipFile(\"$wheel\").extractall(sysconfig.get_path(\"purelib\"))'; .venv/bin/python -c 'import websockets.sync.client, sideband'"
 fi

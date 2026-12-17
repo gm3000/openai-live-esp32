@@ -33,11 +33,17 @@ bool running() {
   live_esp32_status_t s{};
   live_esp32_status(&s);
 #ifdef STACKCHAN_TERMINAL
+#ifdef STACKCHAN_HYBRID
+  if (hybrid::local_camera) return !s.busy && !s.photo_busy && !s.tool_busy;
+#endif
   if (!s.active || !s.webrtc_connected || s.standby) return false;
 #endif
   return !s.photo_busy && !s.tool_busy && !s.muted && (!s.busy || s.active);
 }
 bool cancelled(void *) {
+#ifdef STACKCHAN_HYBRID
+  if (hybrid::local_camera || !face::chat_active) return true;
+#endif
   return !face::gestures_enabled.load() || !running();
 }
 void clear() {
@@ -47,6 +53,7 @@ void clear() {
 #ifdef STACKCHAN_TERMINAL
 #ifdef STACKCHAN_HYBRID
 hybrid::VisionRecovery recovery;
+hybrid::LocalPacing local_pacing;
 #else
 unsigned timeouts;
 #endif
@@ -77,13 +84,22 @@ void consume(uint8_t *data) {
 #ifdef STACKCHAN_HYBRID
   if (recovery.waiting(ms())) return;
   const auto load = hybrid::voice_load.load();
-  if (load == hybrid::Load::Recovering) {
+  const bool recovery_frame = load == hybrid::Load::Recovering;
+  if (recovery_frame) {
     if (locked.load()) clear();
-    return;
+    minimum_ms = hybrid::recovery_interval(face::chat_active && enabled, ms(),
+        hybrid::view.user_at.load(), hybrid::receiving_audio.load());
+    if (!minimum_ms) return;
+  } else {
+    minimum_ms = hybrid::weak_link ? 500 :
+        hybrid::local_camera ? local_pacing.interval : hybrid::interval_ms(load);
   }
-  minimum_ms = hybrid::weak_link ? 500 : hybrid::interval_ms(load);
 #endif
-  if (!pacing.sample(ms(), audio.active, audio.playout_rebuffers, minimum_ms)) {
+  bool paced = audio.active;
+#ifdef STACKCHAN_HYBRID
+  paced |= hybrid::local_camera.load();
+#endif
+  if (!pacing.sample(ms(), paced, audio.playout_rebuffers, minimum_ms)) {
     ++skipped;
     return;
   }
@@ -94,6 +110,9 @@ void consume(uint8_t *data) {
   const bool ok = vision::detect(data, running, stream_epoch, x, y, count);
   const auto now = ms();
   if (!running()) return;
+#ifdef STACKCHAN_HYBRID
+  if (hybrid::local_camera) local_pacing.record(ok, now - began);
+#endif
   if (!ok || now - began >= 500) {
     x = y = -1;
 #ifdef STACKCHAN_HYBRID
@@ -143,6 +162,13 @@ void consume(uint8_t *data) {
   }
 #endif
   ++frames;
+#ifdef STACKCHAN_HYBRID
+  if (recovery_frame || hybrid::voice_load == hybrid::Load::Recovering) {
+    clear();
+    filter = {};
+    return;
+  }
+#endif
   auto target = filter.update(now, x, y, x >= 0);
   if (target.found) {
     ++hits;
@@ -208,6 +234,7 @@ void task(void *) {
 #ifdef STACKCHAN_TERMINAL
 #ifdef STACKCHAN_HYBRID
     recovery = {};
+    local_pacing = {};
 #else
     timeouts = 0;
 #endif
@@ -281,11 +308,16 @@ void yield_head() {
 }
 void enable(bool on) {
 #ifdef STACKCHAN_TERMINAL
+#ifdef STACKCHAN_HYBRID
+  if (on && !face::chat_active && !hybrid::local_camera) return;
+#else
   if (on && !face::chat_active.load()) return;
+#endif
 #endif
   const bool next = on && available.load();
 #ifdef STACKCHAN_HYBRID
-  if (!next) hybrid::view.stop();
+  if (!next || hybrid::local_camera) hybrid::view.stop();
+  if (!next) hybrid::local_camera = false;
 #endif
   if (enabled.exchange(next) == next)
     return;

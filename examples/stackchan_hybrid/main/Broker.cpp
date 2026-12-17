@@ -135,10 +135,15 @@ struct Exchange {
 
 // Only the vision task accesses this snapshot. A new epoch invalidates the socket.
 uint32_t vision_epoch;
+bool local_stream;
 bool vision_cancelled() {
     using namespace stackchan;
-    return !tracking::enabled || tracking::pauses || !face::chat_active ||
-           tracking::epoch != vision_epoch;
+    if (!tracking::enabled || tracking::pauses || tracking::epoch != vision_epoch ||
+        local_stream != local_camera.load()) return true;
+    if (!local_stream) return !face::chat_active;
+    live_esp32_status_t status{};
+    live_esp32_status(&status);
+    return !camera_allowed(true, status.busy, false);
 }
 
 // Only the existing vision worker samples counters and transmits metrics.
@@ -216,7 +221,7 @@ void stream_vision() {
     using namespace stackchan;
     Exchange e{vision_cancelled};
     e.deadline = ms()+1800;
-    if (!e.authenticate(lan::Vision)) return;
+    if (!e.authenticate(local_stream ? lan::LocalVision : lan::Vision)) return;
     // This buffer lives on the vision task's PSRAM stack, never the audio stack.
     uint8_t batch[Batch * lan::Max];
     unsigned samples = 0;
@@ -248,7 +253,7 @@ void stream_vision() {
             if (!flush_batch(i,last)) continue;
             if (!e.transfer(true,used,batch)) return;
             used = 0;
-            if (i != last)
+            if (i != last && (!local_stream || weak_link))
                 vTaskDelay(pdMS_TO_TICKS(batch_gap_ms(voice_load.load())));
         }
         const int64_t sent = ms();
@@ -269,10 +274,14 @@ void stream_vision() {
 void vision_worker(void *) {
     for (;;) {
         vision_epoch = stackchan::tracking::epoch.load();
+        local_stream = local_camera.load();
         if (!vision_cancelled()) {
             sample_link();
+            const auto before = vision_frames.load();
             stream_vision();
-            vTaskDelay(pdMS_TO_TICKS(150));
+            // Re-pair promptly after a transient failure. Back off on repeated failures.
+            if (!local_stream || vision_frames.load() == before)
+                vTaskDelay(pdMS_TO_TICKS(150));
         } else standalone_report();
         vTaskDelay(pdMS_TO_TICKS(40));
     }

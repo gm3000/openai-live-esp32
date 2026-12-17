@@ -36,8 +36,13 @@ def main():
             for index, s in enumerate(sessions(lines), 1):
                 gaps = s["seq_gaps"]
                 ratio = gaps / (s["rx"] + gaps)
+                # Sequence gaps can be repaired by reordering before playout.
+                lost = s.get("playout_lost")
+                loss = "n/a" if lost is None else f"{lost / (s['rx'] + lost):.1%}"
                 print(f"{path.name} #{index} rx={s['rx']} gaps={gaps} "
                       f"gap_share={ratio:.1%} reordered={s['reordered']} "
+                      f"playout_lost={s.get('playout_lost', 'n/a')} loss_share={loss} "
+                      f"late_drop={s.get('late_drop', 'n/a')} "
                       f"max_gap_ms={s['rx_gap_ms']} rx_drop={s['rx_drop']} "
                       f"rebuffers={s['rebuffers']}")
 

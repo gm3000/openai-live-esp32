@@ -132,3 +132,15 @@ def test_hangup_during_reserve_does_not_flush_speech(peers):
         assert client.unpack(device.recv(.45))[0] == lan.STOP
         t.join(2)
         assert not t.is_alive()
+
+
+def test_local_vision_is_separate():
+    pairing = lan.Pairing(SECRET)
+    hello = lan.sign(SECRET, b'H'+os.urandom(16))
+    response = pairing.receive(hello, ADDR, 0)
+    client = lan.Channel(SECRET, response[1:33], False)
+    channel = pairing.receive(client.pack(lan.LOCAL_VISION), ADDR, 1)
+    assert channel and pairing.vision_only and pairing.local_vision
+    assert not pairing.signal_only and not pairing.metrics_only
+    client.close()
+    channel.close()

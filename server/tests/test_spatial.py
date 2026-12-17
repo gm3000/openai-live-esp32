@@ -318,7 +318,7 @@ def test_missing_local_label_does_not_override_view(monkeypatch):
     try:
         obs.spatial=Spatial()
         obs.objects=Objects(lambda _:None)
-        obs.frames.update(1,frame(320),True,None,False)
+        obs.frames.update(1,frame(320),True,False)
         obs.spatial.observe(1,0,0,0,None)
         obs.context.activity('session.input_transcript.delta',1)
         assert '没有可靠物品' not in obs.view_note(1)

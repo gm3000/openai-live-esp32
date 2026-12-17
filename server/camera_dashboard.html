@@ -1,0 +1,138 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StackChan · 视觉控制台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff2ef;color:#172d28;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}main{max-width:1200px;margin:auto;padding:5vh 4vw}header,section,footer,.head{display:flex;align-items:center;justify-content:space-between;gap:16px}header{border-bottom:1px solid #cbd6d0;padding-bottom:22px}b{font:650 14px ui-monospace,monospace;letter-spacing:1.5px}h1{font-size:clamp(24px,3vw,38px);margin:10px 0 0;letter-spacing:-1px}h2{font-size:17px;margin:0}small,footer{color:#59716a;font-size:13px}#status{padding:9px 14px;background:#d7e5df;border-radius:30px;font-size:14px;white-space:nowrap}#status.on{background:#bcf3d7;color:#09663e}section{align-items:stretch;margin:26px 0;display:grid;grid-template-columns:1fr 1fr;gap:22px}article{background:white;border:1px solid #dce4df;border-radius:20px;padding:20px;min-width:0}.screen{margin:18px 0;aspect-ratio:4/3;background:#142622;border-radius:12px;position:relative;display:grid;place-items:center;color:#c1d0cb;overflow:hidden}.screen img{position:absolute;width:100%;height:100%;object-fit:contain}.screen img:not([src]){display:none}.row{padding:14px 0 0;border-top:1px solid #e2e9e6;margin-top:14px}.row strong{font-size:15px}.row small{font:14px ui-monospace,monospace;color:#146950}p{line-height:1.65;margin:7px 0;color:#415c54;overflow-wrap:anywhere}.row p{font-size:18px;color:#192f29;min-height:28px}button{padding:10px 18px;color:white;border:none;background:#204c40;font:inherit;border-radius:9px;cursor:pointer;white-space:nowrap}button:disabled{opacity:.5}#age{font-variant-numeric:tabular-nums}footer{line-height:1.65}@media(max-width:700px){section{grid-template-columns:1fr}main{padding:22px 14px}article{padding:14px}}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:20px 0 0}.stats div{padding:13px 16px;background:#e3ebe6;border-radius:12px}.stats strong{font-size:16px;display:block;margin-top:4px;font-variant-numeric:tabular-nums}main{padding-top:3vh}header{padding-bottom:14px}section{margin:16px 0}.screen{margin:12px 0}.row{margin-top:10px;padding-top:10px}.row p{margin-bottom:0}#phase{color:#235749;font-weight:600}@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}.stats div:last-child{grid-column:1/-1}}
+details{background:white;border:1px solid #dce4df;border-radius:15px;padding:0 18px;margin-top:14px}
+summary{cursor:pointer;padding:15px 0;font-weight:600}
+summary small{float:right;font-weight:400}
+details section{margin:10px 0 18px}
+textarea{display:block;resize:vertical;width:100%;min-height:100px;border:1px solid #c9d7d1;border-radius:10px;background:#f8faf9;padding:12px;color:inherit;font:inherit;line-height:1.55;margin:9px 0}
+textarea:focus{outline:2px solid #268b6d}
+fieldset{min-width:0;padding:0;border:0;margin:0}
+fieldset button{padding:8px 14px;font-size:14px}
+.reset{background:#e3ebe6;color:#204c40;margin-right:6px}
+fieldset .head{flex-wrap:wrap;gap:8px}
+fieldset [role=status]{color:#146950;font-size:13px}
+</style><main>
+<header><div><b>STACKCHAN　/　MAC MINI　/　0.18.4</b><h1>视觉控制台</h1></div><span id="status">正在连接</span></header>
+<div class="stats">
+<div><small>视觉通道</small><strong id="mode">—</strong></div>
+<div><small>语音通话</small><strong id="call">—</strong></div>
+<div><small>Wi-Fi 信号</small><strong id="wifi">—</strong></div>
+<div><small>视觉往返</small><strong id="rtt">—</strong></div>
+<div><small>设备剩余内存</small><strong id="mem">—</strong></div>
+</div>
+<details><summary>模型提示词 <small>展开编辑 · 最多 400 字</small></summary>
+<p>仅用于独立视觉，通话使用固定提示词。设置保存在 Mac mini，家庭网络内共享，请勿填写敏感信息。</p>
+<section><fieldset id="Qwen" disabled>
+<label for="QwenText"><strong>Qwen3-VL 2B</strong></label>
+<textarea id="QwenText" maxlength="400" rows="3" spellcheck="false"></textarea>
+<div class="head"><span role="status">读取中…</span><div><button class="reset">恢复默认</button><button class="apply">应用</button></div></div>
+</fieldset></section></details>
+<section><article><div class="head"><h2>Mac mini 接收画面</h2><small id="liveNo">等待画面</small></div>
+<div class="screen"><span>等待眼神追踪</span><img id="live" alt="当前画面"></div>
+<div class="head"><strong id="age">尚未收到图像</strong><small id="fps">320 × 240 · 灰度</small></div>
+<p id="hint">在机器人上滑，长按“追踪关”开启。无需通话。</p>
+<div class="row"><div class="head"><strong>场景状态</strong><small id="firstNo">—</small></div><p id="first">—</p></div>
+<div class="row" id="hintRow" hidden><div class="head"><strong>Live 视觉上下文</strong><small id="hintTime">—</small></div><p id="hintStats">—</p><small id="turnTrace">—</small></div>
+<div class="row" id="qaRow" hidden><div class="head"><strong>本地视觉问答</strong><small id="qaMs">—</small></div><p id="qaState">—</p></div>
+</article><article><div class="head"><h2>最新识别</h2><small id="pairNo">等待结果</small></div>
+<div class="screen"><span>等待本地识别</span><img id="pair" alt="用于本组识别的画面"></div>
+<div class="row"><div class="head"><strong>Qwen3-VL 2B</strong><small id="qms">—</small></div><p id="q">—</p></div>
+<div class="row"><div class="head"><strong>近期画面</strong><small id="ams">—</small></div><p style="white-space:pre-line" id="a">—</p></div>
+</article></section>
+<footer><span>家庭网络内可查看 · 不保存图像 · 耗时仅含本机推理</span><span id="phase">模型空闲</span></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id),put=(id,s)=>el(id).textContent=s;
+function photo(id,number,jpeg){
+ const img=el(id);
+ if(!number)img.removeAttribute('src');
+ else if(jpeg)img.src='data:image/jpeg;base64,'+jpeg
+}
+let revision=-1, reading=false;
+const editors=['Qwen'].map(name=>{
+ const box=el(name), text=el(name+'Text'), status=box.querySelector('[role=status]');
+ const editor={name,box,text,status,dirty:false,saving:false};
+ text.oninput=()=>{editor.dirty=true;status.textContent='尚未应用'};
+ async function save(reset){
+  const value=text.value.trim();
+  if(!reset&&!value){status.textContent='请输入提示词';return}
+  box.disabled=editor.saving=true;
+  status.textContent='保存中…';
+  try{
+   const r=await fetch('/prompts',{method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({[name]:reset?null:value}),signal:AbortSignal.timeout(5000)});
+   if(!r.ok)throw Error();
+   editor.dirty=false;
+   revision=-1;
+   status.textContent=reset?'已恢复默认':'已应用';
+  }catch{status.textContent='保存失败，请检查内容和连接'}
+  finally{box.disabled=editor.saving=false}
+  if(revision===-1)sync()
+ }
+ box.querySelector('.apply').onclick=()=>save(false);
+ box.querySelector('.reset').onclick=()=>save(true);
+ return editor
+});
+async function sync(){
+ if(reading)return;
+ reading=true;
+ try{
+  const r=await fetch('/prompts',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+  if(!r.ok)throw Error();
+  const config=await r.json();
+  for(const e of editors){
+   if(e.dirty||e.saving)continue;
+   if(e.box.disabled)e.status.textContent='当前使用中';
+   e.text.value=config.prompts[e.name];e.box.disabled=false;
+  }
+  revision=config.revision
+ }catch{for(const e of editors)if(e.box.disabled&&!e.saving)e.status.textContent='连接中…'}
+ finally{reading=false}
+}
+function show(d){
+ if(d.revision!=null&&revision!==d.revision)sync();
+ const s=d.stats||{},stale=d.age>2;
+ el('status').className=d.frame&&!stale?'on':'';
+ put('status',d.error?'服务连接中':d.frame?(stale?'等待新帧':'● 接收中'):d.online?'设备在线':'等待设备');
+ put('mode',d.mode==='local'?'独立视觉':d.mode==='live'?'通话追踪':d.online?'已关闭':'—');
+ put('call',d.online?(s.peer?'Live 在线':'未连接'):'—');
+ put('wifi',s.rssi!=null?s.rssi+' dBm':'—');
+ put('rtt',d.frame&&s.vision_ms?s.vision_ms+' ms':'—');
+ put('mem',s.internal?Math.round(s.internal/1024)+' KiB 内部':'—');
+ put('phase',({idle:'模型空闲',warming:'模型预热中',running:'模型已加载',error:'模型重试中'})[d.phase]||'—');
+ photo('live',d.frame,d.jpeg);photo('pair',d.pair,d.compared);
+ put('fps',d.fps&&!stale?d.fps.toFixed(1)+' FPS · 320 × 240':'320 × 240 · 灰度');
+ el('hintRow').hidden=el('qaRow').hidden=d.mode!=='live';
+ const h=d.hints||{};
+ put('hintTime',h.sent?(h.ack_ms==null?'最近一次未确认':'确认 '+h.ack_ms+' ms'):'等待讲话');
+ put('hintStats',h.sent?'已发送 '+h.sent+' 次 · 已确认 '+h.confirmed+' 次 · 最近画面 '+(h.age_ms/1000).toFixed(1)+' 秒前':'有新描述时，讲话期间发送文字');
+
+ const path=h.dispatch_ms!=null?'工具委派 '+h.dispatch_ms+' ms':h.injected?'已送描述 · 未见本地工具调用':'暂无本地视觉事件';
+ put('turnTrace','本轮　'+path+' · '+(h.output?'已见输出转写':'未见输出转写'));
+ put('qaState',d.asking?'正在结合画面回答…':'已完成 '+(d.answers||0)+' 次 · 问答内容仅在通话中使用');
+ put('qaMs',d.qa_ms?'上次 '+d.qa_ms+' ms':'—');
+ put('firstNo',d.frame?'场景 '+d.scene+' · 推理 '+d.jobs+' 次':'—');
+ put('first',!d.frame?'—':(d.current?'描述可用':'等待新描述')+(d.mode==='local'?' · 仅本机推理':' · 工具取用 '+d.calls+' 次'));
+ put('liveNo',d.frame?'# '+d.frame:'等待画面');put('pairNo',d.pair?'# '+d.pair:d.frame?'识别中':'等待结果');
+ put('age',d.frame?d.age.toFixed(1)+' 秒前收到':'尚未收到图像');
+ put('hint',d.error?'正在重连 Mac mini。':!d.frame?'在机器人上滑，长按“追踪关”开启。无需开始通话。':stale?(s.load===2?'设备正在恢复语音，等待下一帧。':'等待机器人发送新画面。'):'换物后保持片刻，右侧显示最近一次完成识别的画面。');
+ const q=d.results?.Qwen;
+ put('q',q?.answer||'—');put('qms',q?(d.current?'':'上一帧 · ')+q.ms+' ms':'—');
+ put('ams',d.frame?'最近 20 秒':'—');
+ put('a',(d.history||[]).map(x=>x.age+' 秒前　'+x.text).join('\n')||'—');
+}
+let stream,watchdog;
+function connect(){
+ clearTimeout(watchdog);
+ if(stream)stream.close();
+ stream=new EventSource('/events');
+ function guard(){clearTimeout(watchdog);watchdog=setTimeout(()=>{show({error:true});connect()},4500)}
+ stream.onmessage=e=>{guard();show(JSON.parse(e.data))};
+ stream.onerror=()=>show({error:true});
+ guard()
+}
+window.addEventListener('pagehide',()=>{clearTimeout(watchdog);stream?.close();show({})});
+window.addEventListener('pageshow',connect)
+</script></html>

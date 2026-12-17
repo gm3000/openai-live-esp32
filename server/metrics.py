@@ -19,6 +19,9 @@ LOG = logging.getLogger('stackchan.metrics')
 LOG.propagate = False
 
 
+on_sample = None
+
+
 def configure(directory):
     os.umask(0o077)
     handler = RotatingFileHandler(Path(directory)/'metrics.jsonl', maxBytes=2**20, backupCount=3)
@@ -46,6 +49,8 @@ def receive(data, context=None):
             return False
         if context is not None:
             context.device(values)
+    if on_sample:
+        on_sample(values)
     record(event='sample', **values)
     return True
 

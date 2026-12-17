@@ -17,7 +17,8 @@ from playout import Playout
 
 HERE = Path(__file__).resolve().parent
 PAIR = Path.home()/'.config/openai-live-esp32/terminal.key'
-LEGACY_JOIN, WAIT, READY, PCM, STOP, PING, EVENT, JOIN, SIGNAL, VISION, METRICS = range(1, 12)
+LEGACY_JOIN, WAIT, READY, PCM, STOP, PING, EVENT, JOIN, SIGNAL, VISION, METRICS, LOCAL_VISION = range(1, 13)
+dashboard = None
 FRAME, MAX = 960, 981
 LIB = C.CDLL(str(HERE/'build/libstackchan_lan.dylib'))
 P, B, N = C.c_void_p, C.c_char_p, C.c_size_t
@@ -79,7 +80,7 @@ class Channel:
 
 class Pairing:
     def __init__(self, secret):
-        self.metrics_only = self.signal_only = self.vision_only = False
+        self.local_vision = self.metrics_only = self.signal_only = self.vision_only = False
         self.secret = secret
         self.pending = None
 
@@ -99,10 +100,11 @@ class Pairing:
         if self.pending and self.pending[1] == addr:
             ch = self.pending[-1]
             message = ch.unpack(data)
-            if message in ((JOIN, b''), (SIGNAL, b''), (VISION, b''), (METRICS, b'')):
+            if message in ((JOIN, b''), (SIGNAL, b''), (VISION, b''), (METRICS, b''), (LOCAL_VISION, b'')):
                 self.metrics_only = message[0] == METRICS
                 self.signal_only = message[0] == SIGNAL
-                self.vision_only = message[0] == VISION
+                self.local_vision = message[0] == LOCAL_VISION
+                self.vision_only = message[0] in (VISION, LOCAL_VISION)
                 self.pending = None
                 return ch
         return None
@@ -254,14 +256,24 @@ def track_only(stream, channel, sid=None, social=None):
     tracker = Tracker(detect_scene if rich else detect_pose) if social and social.gestures else Tracker()
     details = Details() if rich else None
     observer = None
+    if dashboard:
+        session = dashboard.begin(local=not sid)
+        tracker.preview = lambda raw, pixels: dashboard.publish(session, raw, pixels)
     try:
         if sid:
             try:
                 from sideband import Observer
-                observer = Observer(sid, social)
+                observer = social.attach(sid) if social else Observer(sid)
+                if dashboard:
+                    observer.lookup.source = lambda *args: dashboard.lookup(session, *args)
+                    observer.hint = lambda *args: dashboard.hint(session, *args)
+                    observer.progress = lambda *args: dashboard.progress(session, *args)
             except (ImportError, ValueError, RuntimeError):
                 print('Sideband disabled', flush=True)
-        deadline = time.monotonic()+3
+        # The robot sends metrics every two seconds even if audio recovery
+        # suspends video. One delayed report must not tear down the session.
+        timeout = 6 if rich else 3
+        deadline = time.monotonic()+timeout
         while time.monotonic() < deadline:
             packet = stream.recv(.004 if tracker.work else .1)
             now = time.monotonic()
@@ -270,14 +282,14 @@ def track_only(stream, channel, sid=None, social=None):
                 if not message or message[0] != EVENT:
                     return
                 if metrics.receive(message[1], observer.context if observer else None):
-                    deadline = now+3
+                    deadline = now+timeout
                     continue
                 if message[1][:1] not in (b'V', b'J', b'K'):
                     return
                 if observer and message[1][:1] != b'K' and message[1][5] == 0:
                     observer.frames.clear()
                 tracker.feed(message[1], now)
-                deadline = now+3
+                deadline = now+timeout
             result = tracker.poll(now)
             if result:
                 stream.send(channel.pack(EVENT, result))
@@ -313,9 +325,14 @@ def track_only(stream, channel, sid=None, social=None):
                                 del image
     finally:
         if observer:
-            observer.close()
+            if social:
+                social.release(observer)
+            else:
+                observer.close()
         if details:
             details.close()
+        if dashboard:
+            dashboard.end(session)
         tracker.close()
 
 
@@ -347,11 +364,20 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                 channel = pairing.receive(join, addr, time.monotonic())
                 if not isinstance(channel, Channel):
                     continue
+                if budget and not pairing.vision_only:
+                    budget.discard()
                 if pairing.metrics_only:
                     packet = stream.recv(1)
                     message = channel.unpack(packet) if packet else None
                     if message and message[0] == EVENT:
                         metrics.receive(message[1])
+                elif pairing.local_vision:
+                    # An idle camera must never inherit the previous conversation.
+                    sid = None
+                    if budget:
+                        budget.discard()
+                        budget = None
+                    track_only(stream, channel, None)
                 elif pairing.vision_only:
                     track_only(stream, channel, sid if perception else None, budget)
                 elif pairing.signal_only:
@@ -387,7 +413,12 @@ if __name__ == '__main__':
     parser.add_argument('--social', action='store_true')
     parser.add_argument('--gestures', action='store_true')
     parser.add_argument('--multimodal', action='store_true')
+    parser.add_argument('--console', action='store_true')
     args = parser.parse_args()
+    if args.console:
+        import camera_dashboard
+        dashboard = camera_dashboard.start(args.bind)
+        metrics.on_sample = dashboard.telemetry
     args.gestures |= args.multimodal
     if args.multimodal:
         import vision

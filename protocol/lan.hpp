@@ -4,7 +4,7 @@
 
 namespace lan {
 constexpr int Frame = 960, Header = 5, Tag = 16, Max = Header + Frame + Tag;
-enum Kind : uint8_t { Join = 1, Wait, Ready, PCM, Stop, Ping, Event, JoinV2, Signal, Vision, Metrics };
+enum Kind : uint8_t { Join = 1, Wait, Ready, PCM, Stop, Ping, Event, JoinV2, Signal, Vision, Metrics, LocalVision };
 struct Channel;
 }
 extern "C" {

@@ -29,7 +29,16 @@ def config():
                                   'v0123': ['--multimodal'],
                                   'v0124': ['--multimodal'],
                                   'v0125': ['--multimodal'],
-                                  'v0126': ['--multimodal']}.get(ROOT.name, []),
+                                  'v0126': ['--multimodal'],
+                                  'v0130': ['--multimodal'],
+                                  'v0131': ['--multimodal'],
+                                  'v0132': ['--multimodal'],
+                                  'v0133': ['--multimodal'],
+                                  'v0134': ['--multimodal'],
+                                  'v0135': ['--multimodal'],
+                                  'v0136': ['--multimodal'],
+                                  'v0140': ['--multimodal'],
+                                  'v0141': ['--multimodal']}.get(ROOT.name, []),
                 StandardOutPath=str(ROOT/'listener.log'),
                 StandardErrorPath=str(ROOT/'listener.log'), Umask=0o077)
 

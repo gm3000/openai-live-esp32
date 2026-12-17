@@ -7,6 +7,10 @@
 namespace hybrid {
 // A tool call is mandatory. This second check cannot start a camera or a tool.
 inline bool explicit_view(std::string_view text) {
+    // Transcription deltas can include padding. Never strip words or questions.
+    const auto first = text.find_first_not_of(" \r\n\t");
+    if (first == text.npos) return false;
+    text = text.substr(first, text.find_last_not_of(" \r\n\t") - first + 1);
     for (auto prefix : {"请帮我", "请你", "帮我", "请", ""}) {
         std::string_view p(prefix);
         if (text.substr(0,p.size()) != p) continue;
@@ -22,15 +26,25 @@ inline bool explicit_view(std::string_view text) {
 }
 
 struct ViewConsent {
-    enum State : unsigned { Off, Requested, Visible };
+    enum State : unsigned { Off, Preparing, Requested, Visible };
     std::atomic<unsigned> state{Off};
     std::atomic<uint32_t> user_at{0};
     void stop() { state = Off; user_at = 0; }
-    bool request(uint32_t now, std::string_view text) {
+    const char *begin(uint32_t now, std::string_view text) {
         const uint32_t at = user_at.exchange(0);
-        if (!at || now-at > 12000 || !explicit_view(text)) return false;
-        state = Requested;
-        return true;
+        if (!at) return "missing";
+        if (now-at > 12000) return "expired";
+        if (!explicit_view(text)) return "mismatch";
+        unsigned expected = Off;
+        return state.compare_exchange_strong(expected, Preparing) ? nullptr : "busy";
+    }
+    bool ready() {
+        unsigned expected = Preparing;
+        return state.compare_exchange_strong(expected, Requested);
+    }
+    bool indicator() const {
+        const unsigned current = state.load();
+        return current == Requested || current == Visible;
     }
     void shown() {
         unsigned expected = Requested;

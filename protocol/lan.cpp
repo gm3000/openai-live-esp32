@@ -15,7 +15,7 @@ struct Channel {
     }
 };
 static bool valid(int kind, size_t size) {
-    return kind >= Join && kind <= Metrics && size == ((kind == PCM || kind == Event) ? Frame : 0);
+    return kind >= Join && kind <= LocalVision && size == ((kind == PCM || kind == Event) ? Frame : 0);
 }
 }
 using namespace lan;

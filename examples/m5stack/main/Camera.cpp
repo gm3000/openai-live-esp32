@@ -1,6 +1,9 @@
 #include "Board.hpp"
 #ifdef STACKCHAN_FACE
 #include "Tracking.hpp"
+#ifdef STACKCHAN_HYBRID
+#include "HybridPolicy.hpp"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #endif
@@ -146,7 +149,10 @@ static esp_err_t stream_frames(bool (*running)(), void (*consume)(uint8_t *), bo
 #ifdef STACKCHAN_HYBRID
       // A normal remote round trip often exceeds 120 ms. Drain the stale
       // queued frame once, reserving the extra skip for long stalls.
-      skip = benchmark ? 0 : (esp_timer_get_time() - start >= 400000 ? 2 : 1);
+      const auto elapsed = esp_timer_get_time() - start;
+      // A pacing rejection did no inference and left no stale queued frame.
+      const bool throttled = hybrid::local_camera && elapsed < 10000;
+      skip = (benchmark || throttled) ? 0 : (elapsed >= 400000 ? 2 : 1);
 #else
       (void)benchmark;
       skip = esp_timer_get_time() - start >= 120000 ? 2 : 1;

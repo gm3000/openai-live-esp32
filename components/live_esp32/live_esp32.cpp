@@ -421,7 +421,9 @@ void event(void *, const char *type, const char *json, size_t length) {
       } else if (!strcmp(nested_type, "response.output_item.done") &&
                  !photo_batch->cancelled) {
         const cJSON *item = cJSON_GetObjectItemCaseSensitive(nested, "item");
-        if (!strcmp(text(item, "type"), "function_call")) {
+        if (!strcmp(text(item, "type"), "function_call") &&
+            !(config.sideband_tool &&
+              config.sideband_tool(text(item, "name")))) {
           const char *name = text(item, "name"),
                      *args = text(item, "arguments");
           const char *reason = !live_tools::declared(tools_json, name)
