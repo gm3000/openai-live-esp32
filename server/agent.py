@@ -23,7 +23,13 @@ def config():
                                   'v073': ['--social'], 'v074': ['--gestures'], 'v0741': ['--gestures'],
                                   'v0742': ['--gestures'], 'v078': ['--multimodal'],
                                   'v0781': ['--multimodal'], 'v0782': ['--multimodal'],
-                                  'v0783': ['--multimodal'], 'v084': ['--multimodal'], 'v093': ['--multimodal']}.get(ROOT.name, []),
+                                  'v0783': ['--multimodal'], 'v084': ['--multimodal'], 'v093': ['--multimodal'],
+                                  'v0120': ['--multimodal'], 'v0121': ['--multimodal'],
+                                  'v0122': ['--multimodal'],
+                                  'v0123': ['--multimodal'],
+                                  'v0124': ['--multimodal'],
+                                  'v0125': ['--multimodal'],
+                                  'v0126': ['--multimodal']}.get(ROOT.name, []),
                 StandardOutPath=str(ROOT/'listener.log'),
                 StandardErrorPath=str(ROOT/'listener.log'), Umask=0o077)
 

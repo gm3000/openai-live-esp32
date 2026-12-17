@@ -5,6 +5,7 @@
 #include "Broker.hpp"
 #include "CameraBench.hpp"
 #include "HybridPolicy.hpp"
+#include "ViewConsent.hpp"
 #include "Interaction.hpp"
 #include "ExpressionTool.hpp"
 #include "Lights.hpp"
@@ -24,11 +25,45 @@ constexpr char TAG[] = "Hybrid";
 esp_err_t execute(void *ctx, const char *name, const char *args, char *out, size_t cap,
                   bool (*cancelled)(void *), void *cancel_ctx) {
     if (!hybrid::allowed(name)) return ESP_ERR_NOT_SUPPORTED;
+    if (!strcmp(name,"set_view")) {
+        using namespace stackchan;
+        bool enable = false;
+        if (!out || cap < 128 || !face::parse_enabled(args,enable)) return ESP_ERR_INVALID_ARG;
+        if (!enable) {
+            hybrid::view.stop();
+            snprintf(out,cap,"VIEW off. Local tracking unchanged.");
+            return ESP_OK;
+        }
+        live_transcript_t captions{};
+        live_esp32_transcripts(&captions);
+        const char *latest = "";
+        for (unsigned i=captions.count; i; --i) {
+            if (captions.blocks[i-1].speaker == LIVE_SPEAKER_USER) {
+                latest = captions.blocks[i-1].text;
+                break;
+            }
+        }
+        if (!face::chat_active || !tracking::available || !cancelled || cancelled(cancel_ctx) ||
+            !hybrid::view.request(esp_timer_get_time()/1000,latest)) {
+            snprintf(out,cap,"VIEW not started. Ask user to say 开启看物 as a separate command.");
+            return ESP_ERR_INVALID_STATE;
+        }
+        face::gestures_enabled = false;
+        face::nod_ticket.cancel();
+        tracking::enable(true);
+        if (!tracking::enabled || !face::chat_active || cancelled(cancel_ctx)) {
+            hybrid::view.stop();
+            snprintf(out,cap,"VIEW cancelled.");
+            return ESP_ERR_INVALID_STATE;
+        }
+        snprintf(out,cap,"VIEW requested. Eyes only. Wait for the VIEW label. No photo needed.");
+        return ESP_OK;
+    }
     return stackchan::execute_tool(ctx,name,args,out,cap,cancelled,cancel_ctx);
 }
 
 esp_err_t snapshot(void *ctx, uint8_t *jpeg, size_t capacity, size_t *length) {
-    if (!stackchan::face::chat_active.load()) return ESP_ERR_INVALID_STATE;
+    if (!stackchan::face::chat_active.load() || hybrid::view.state) return ESP_ERR_INVALID_STATE;
     return stackchan::capture_photo(ctx,jpeg,capacity,length);
 }
 
@@ -69,7 +104,7 @@ extern "C" void app_main() {
     board::view_init("StackChan");
     board::wifi_init();
     ESP_ERROR_CHECK(stackchan::init_console());
-    ESP_LOGI(TAG,"StackChan V0.10.3 natural interaction ready");
+    ESP_LOGI(TAG,"StackChan V0.12.1 natural interaction ready");
     char line[80];
     size_t used = 0;
     int64_t next = 0;

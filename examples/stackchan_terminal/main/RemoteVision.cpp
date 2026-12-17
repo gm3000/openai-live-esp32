@@ -3,6 +3,7 @@
 #include "Tracking.hpp"
 #ifdef STACKCHAN_HYBRID
 #include "GrayJpeg.hpp"
+#include "ViewConsent.hpp"
 #endif
 #include "lan.hpp"
 #include "esp_heap_caps.h"
@@ -23,6 +24,9 @@ SemaphoreHandle_t mutex, done;
 uint32_t serial, generation;
 unsigned offset;
 bool pending;
+#ifdef STACKCHAN_HYBRID
+bool share;
+#endif
 uint8_t result[5];
 
 uint8_t luma(const uint8_t *src) {
@@ -47,6 +51,7 @@ bool detect(const uint8_t *rgb, bool (*running)(), uint32_t epoch,
     const auto start = esp_timer_get_time();
     unsigned length = Pixels;
 #ifdef STACKCHAN_HYBRID
+    const bool authorized = hybrid::view.permitted();
     const unsigned encoded = jpeg.encode(rgb,gray,Pixels-1);
     if (encoded) length = encoded;
     else ++hybrid::fallback_frames;
@@ -59,6 +64,9 @@ bool detect(const uint8_t *rgb, bool (*running)(), uint32_t epoch,
     xSemaphoreTake(mutex, portMAX_DELAY);
     xSemaphoreTake(done, 0);
     bytes = length;
+#ifdef STACKCHAN_HYBRID
+    share = authorized && hybrid::view.permitted();
+#endif
     ++serial;
     generation = epoch;
     offset = 0;
@@ -91,6 +99,9 @@ bool next(uint8_t *packet) {
     bool send = pending && offset < bytes && generation == tracking::epoch && !tracking::pauses;
     if (send) {
         packet[0] = bytes == Pixels ? 'V' : 'J';
+#ifdef STACKCHAN_HYBRID
+        if (bytes != Pixels && share && hybrid::view.permitted()) packet[0] = 'K';
+#endif
         memcpy(packet+1, &serial, 4);
         packet[5] = offset / (bytes == Pixels ? Chunk : Chunk-2);
         const unsigned header = bytes == Pixels ? 6 : 8;

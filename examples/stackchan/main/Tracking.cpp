@@ -1,6 +1,7 @@
 #include "Tracking.hpp"
 #ifdef STACKCHAN_HYBRID
 #include "HybridPolicy.hpp"
+#include "ViewConsent.hpp"
 #endif
 #include "ExpressionTool.hpp"
 #include "esp_heap_caps.h"
@@ -283,6 +284,9 @@ void enable(bool on) {
   if (on && !face::chat_active.load()) return;
 #endif
   const bool next = on && available.load();
+#ifdef STACKCHAN_HYBRID
+  if (!next) hybrid::view.stop();
+#endif
   if (enabled.exchange(next) == next)
     return;
   ++epoch;

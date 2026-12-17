@@ -143,3 +143,12 @@ def test_social_instructions_opt_in():
     social = json.loads(broker.checked_offer(offer, social=True))['session']
     assert social.pop('instructions') == original.pop('instructions') + broker.SOCIAL
     assert original == social
+
+
+def test_view_request_is_not_confirmation():
+    doc = json.loads(json.dumps(OFFER))
+    tools = [dict(type='function',name=n) for n in broker.VIEW]+[dict(type='web_search')]
+    doc['session']['delegation']['responses']['tools'] = tools
+    session = json.loads(broker.checked_offer(json.dumps(doc), True))['session']
+    for target in (session,session['delegation']['responses']):
+        assert '已请求' in target['instructions'] and '未确认开启' in target['instructions']

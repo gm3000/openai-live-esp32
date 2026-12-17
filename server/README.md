@@ -1,3 +1,5 @@
+[V0.12.1 场景、空间感知和看物授权](../examples/stackchan_hybrid/SPATIAL.md)
+
 [V0.9.3 自然交互、倾听反馈与动作验证](../examples/stackchan_hybrid/NATURAL.md)
 
 # StackChan Mac Host V0.8.4

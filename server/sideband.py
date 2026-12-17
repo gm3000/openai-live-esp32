@@ -10,6 +10,7 @@ import time
 from websockets.sync.client import connect
 
 import host
+import keyframes
 from conversation import Conversation
 
 LOG = logging.Logger('stackchan.sideband')
@@ -43,6 +44,7 @@ class Presence:
 class Budget:
     """Shared across tracking reconnects within one paired call."""
     def __init__(self, gestures=False, multimodal=False, contextual=False):
+        self.limit = keyframes.Limit()
         self.contextual = contextual
         self.multimodal = multimodal
         self.gestures = gestures
@@ -75,7 +77,14 @@ class ReturnWindow:
 class Observer:
     def __init__(self, sid, budget=None):
         self.budget = budget
+        self.frames = keyframes.Keyframes(budget.limit if budget else keyframes.Limit())
         self.context = Conversation() if budget and budget.contextual else None
+        self.spatial = self.objects = self.change = None
+        self.view_lock = threading.Lock()
+        self.view_turn = None
+        self.turn_notes = 0
+        self.last_view = None
+        self.paused = threading.Event()
         self.window = ReturnWindow()
         self.motion = None
         self.signals = deque(maxlen=1)
@@ -97,6 +106,62 @@ class Observer:
         self.confirmed = threading.Event()
         self.worker = threading.Thread(target=self.run, daemon=True)
         self.worker.start()
+
+    def view(self, now, count, x, y, geometry, frame, shared=False):
+        from spatial import Spatial, Change, Objects
+        from vision import detect_object
+        with self.view_lock:
+            if self.paused.is_set() or self.stop.is_set():
+                return
+            if self.spatial is None:
+                self.spatial, self.change = Spatial(), Change()
+                self.objects = Objects(detect_object)
+            # The paired StackChan stream is mirrored in our left/right calibration.
+            # Change only the spoken coordinate, never the physical tracking reply.
+            self.spatial.observe(now,count,319-x,y,geometry)
+            event = self.change.step(frame,now)
+            self.spatial.mark(now,event)
+            self.frames.update(now,frame,shared,event,self.change.moving)
+            self.objects.step(frame,now,moving=self.change.displaced)
+
+    def view_note(self, now):
+        with self.view_lock:
+            if self.spatial is None or self.paused.is_set():
+                return
+            state = self.context.snapshot(now)
+            label = self.objects.current(now)
+            # Direction and object availability change independently. A fresh
+            # label may arrive after the first input delta of a long question.
+            key = (state['faces'], self.spatial.position, label, bool(label and self.objects.centered))
+            if self.view_turn != state['turn']:
+                self.turn_notes = 0
+            elif self.turn_notes >= 2 or (self.last_view and self.last_view[0] == key):
+                return
+            if not label and self.last_view and key == self.last_view[0] and now-self.last_view[1]<6:
+                return
+            text = self.spatial.describe(now,state['faces'],current=True)
+            if text:
+                self.view_turn = state['turn']
+                if label:
+                    text = self.objects.describe(now,live=True) + text
+                elif not self.frames.active:
+                    text += self.objects.describe(now,live=True)
+                self.turn_notes += 1
+                self.last_view = key,now
+                print('Local hint position=%d object=%d samples=%d errors=%d late=%d candidates=%d centered=%d zone=%d' %
+                      (int(bool(self.spatial.position) and state['faces']==1), int(bool(label)),
+                       self.objects.samples, self.objects.errors, self.objects.late, self.objects.hits, int(key[3]),
+                       {'左侧':-1,'中间':0,'右侧':1}.get((self.spatial.position or '')[:2],9)),flush=True)
+                return '用户还在提问，请静默等待说完。'+text
+
+    def reset_view(self):
+        with self.view_lock:
+            self.frames.clear()
+            if self.objects:
+                self.objects.close()
+            self.objects = self.spatial = self.change = None
+            self.view_turn = None
+            self.last_view = None
 
     def scene_update(self, now, pose, geometry, detail):
         if self.fusion is None:
@@ -134,6 +199,7 @@ class Observer:
 
     def close(self):
         self.stop.set()
+        self.reset_view()
 
     def run(self):
         for delay in (0, 1, 3):
@@ -158,6 +224,7 @@ class Observer:
         input_tick = False
         attached = quiet_since
         measure = None
+        backend_busy = False
         print('Sideband attached', flush=True)
         while not self.stop.is_set():
             now = time.monotonic()
@@ -206,6 +273,18 @@ class Observer:
                            '、随后'.join(f for _, f in history) +
                            '。仅在被问及时参考，不要因此问候、播报或调用工具。')
                 history.clear()
+            # A short question can finish before the next transcript delta.
+            # Permit a newly confirmed object to update the ongoing input only.
+            if (not input_tick and not paused and self.context and not (signal or combined or social)
+                    and self.context.snapshot(now)['phase'] == 'input'):
+                with self.view_lock:
+                    label = self.objects.current(now) if self.objects else None
+                    input_tick = bool(label and (not self.last_view or self.last_view[0][2] != label))
+            if input_tick and not paused and self.context and not (signal or combined or social):
+                note = self.view_note(now)
+                if note:
+                    content = note
+                    at = now
             input_tick = False
             if self.context and (signal or combined):
                 cues = (kind,) if signal else self.fusion.sent
@@ -225,6 +304,20 @@ class Observer:
                     print('Sideband cues='+','.join(self.fusion.sent), flush=True)
                 print('Sideband mode='+mode+' source='+key.split('_')[0], flush=True)
                 print('Sideband sent age_ms=%d' % ((now-at)*1000), flush=True)
+            if (self.context and not paused and not backend_busy and not content
+                    and now-quiet_since>1.4 and not self.stop.is_set()):
+                state = self.context.snapshot(now)['robot']
+                if state.get('tracking') and not state.get('speaking'):
+                    ready = self.frames.take(now)
+                    if ready:
+                        first,run = keyframes.commands(ready[1])
+                        del ready
+                        if not self.stop.is_set() and self.frames.active:
+                            ws.send(first)
+                            ws.send(run)
+                            backend_busy = True
+                            print('VIEW sent count=%d' % self.budget.limit.count,flush=True)
+                        del first
             try:
                 raw = ws.recv(timeout=.025 if self.motion else .08)
             except TimeoutError:
@@ -233,10 +326,19 @@ class Observer:
                     kind in raw for kind in ('session.thinking.appended', 'session.commentary.appended',
                                            'session.closed', 'session.paused', 'session.resumed',
                                            'session.input_transcript.delta', 'session.output_transcript.delta',
-                                           'session.delegation.created', '"error"')):
+                                           'session.delegation.created', 'response.event', '"error"')):
                 continue
             event = json.loads(raw)
             kind = event.get('type')
+            if kind == 'session.delegation.created':
+                backend_busy = True
+            if kind == 'response.event':
+                nested = event.get('event',{})
+                if nested.get('type') == 'response.created':
+                    backend_busy = True
+                if nested.get('type') in ('response.completed','response.failed','response.cancelled','response.incomplete'):
+                    backend_busy = False
+                    quiet_since = time.monotonic()
             if self.context:
                 self.context.activity(kind, time.monotonic())
             if measure is not None and kind == 'session.output_transcript.delta':
@@ -250,12 +352,17 @@ class Observer:
                 quiet_since = time.monotonic()
                 if kind in ('session.paused', 'session.resumed'):
                     paused = kind == 'session.paused'
+                    if paused:
+                        self.paused.set()
+                    self.reset_view()
+                    if not paused:
+                        self.paused.clear()
                     history.clear()
                     self.latest.clear()
                     self.window = ReturnWindow()
                     self.presence = Presence()
                     print('Sideband paused=%d' % paused, flush=True)
-                if kind == 'session.input_transcript.delta' and quiet_since-attached > 3:
+                if kind == 'session.input_transcript.delta' and (self.context or quiet_since-attached > 3):
                     input_tick = True
             if kind == 'session.closed':
                 return

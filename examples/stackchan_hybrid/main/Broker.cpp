@@ -237,7 +237,7 @@ void stream_vision() {
         uint8_t id[4];
         memcpy(id,e.plain+1,sizeof id);
         const unsigned length = (e.plain[6]<<8) | e.plain[7];
-        const unsigned last = e.plain[0]=='J' ? (length-1)/(vision::Chunk-2) : vision::LastChunk;
+        const unsigned last = (e.plain[0]=='J' || e.plain[0]=='K') ? (length-1)/(vision::Chunk-2) : vision::LastChunk;
         if (last>vision::LastChunk) return;
         for (unsigned i=0; i<=last; ++i) {
             if (vision_cancelled() || (i && !vision::next(e.plain)) ||

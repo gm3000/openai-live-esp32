@@ -1,6 +1,7 @@
 #include "FaceView.hpp"
 #ifdef STACKCHAN_HYBRID
 #include "HybridPolicy.hpp"
+#include "ViewConsent.hpp"
 #endif
 #include "Tracking.hpp"
 #include "StandaloneWifi.hpp"
@@ -21,6 +22,9 @@ constexpr unsigned warm_white = 0xffe5ca;
 constexpr unsigned wifi_green = 0x29d9b5;
 constexpr int cheek_opacity = 220;
 lv_obj_t *panel, *touch, *eyes[2], *cheeks[2], *mouth, *tongue, *smile;
+#ifdef STACKCHAN_HYBRID
+lv_obj_t *view_indicator;
+#endif
 lv_obj_t *subtitle, *badge, *session_icon, *tracking_icon, *dots[3];
 uint32_t live_since;
 bool live_visible, starting_live, lost_live;
@@ -435,6 +439,11 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
     lv_label_set_text(obj, symbol);
     return obj;
   };
+#ifdef STACKCHAN_HYBRID
+  view_indicator = icon(112,96,"VIEW");
+  lv_obj_set_style_text_color(view_indicator,lv_color_hex(0xff9955),0);
+  show(view_indicator,false);
+#endif
   wifi_state = icon(221, 34, "");
   for (int i = 0; i < 3; ++i) {
     const int radius = 6 + i * 5;
@@ -579,6 +588,10 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   const bool delta = active && last_revision != s.transcript_revision && s.transcript_has_text;
   const bool user = delta && s.transcript_speaker == LIVE_SPEAKER_USER;
   if (user) anim.user_words(now);
+#ifdef STACKCHAN_HYBRID
+  if (!chat_active.load()) hybrid::view.stop();
+  else if (user) hybrid::view.user_at = now;
+#endif
   const bool output = (delta && !user) || anim.mode == Mode::Speaking;
   static uint32_t last_user = 0;
   if (user) last_user = now;
@@ -713,6 +726,14 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
     lv_label_set_text(badge, "");
   visible = next;
   show(panel, visible);
+#ifdef STACKCHAN_HYBRID
+  if (!visible || !tracking::enabled.load()) {
+    if (hybrid::view.state.load()) hybrid::view.stop();
+  }
+  const bool watching = hybrid::view.state.load() != hybrid::ViewConsent::Off;
+  show(view_indicator,watching);
+  if (watching) hybrid::view.shown();
+#endif
   return visible;
 }
 } // namespace stackchan::face

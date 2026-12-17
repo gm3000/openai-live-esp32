@@ -272,8 +272,10 @@ def track_only(stream, channel, sid=None, social=None):
                 if metrics.receive(message[1], observer.context if observer else None):
                     deadline = now+3
                     continue
-                if message[1][:1] not in (b'V', b'J'):
+                if message[1][:1] not in (b'V', b'J', b'K'):
                     return
+                if observer and message[1][:1] != b'K' and message[1][5] == 0:
+                    observer.frames.clear()
                 tracker.feed(message[1], now)
                 deadline = now+3
             result = tracker.poll(now)
@@ -283,6 +285,10 @@ def track_only(stream, channel, sid=None, social=None):
                     observer.observe(result[5], now, tracker.pose, int.from_bytes(result[8:10], 'big'),
                                      detail_only=tracker.pose is None and tracker.image_for_detail is not None,
                                      geometry=tracker.geometry)
+                    if observer.context and tracker.frame is not None:
+                        observer.view(now, result[5], int.from_bytes(result[6:8],'big'),
+                                      int.from_bytes(result[8:10],'big'), tracker.geometry, tracker.frame, tracker.shared)
+                        tracker.frame = None
                     if details:
                         image, tracker.image_for_detail = tracker.image_for_detail, None
                         if image is None:
@@ -384,6 +390,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     args.gestures |= args.multimodal
     if args.multimodal:
+        import vision
+        if vision.load_objects():
+            print("Local object detector ready", flush=True)
         metrics.configure(HERE)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

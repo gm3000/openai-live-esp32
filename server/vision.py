@@ -43,6 +43,8 @@ class Tracker:
         if detector is detect_pose:
             LIB.sc_detect_pose.argtypes = LIB.sc_detect.argtypes + [C.POINTER(C.c_double)]
             LIB.sc_detect_pose.restype = C.c_int
+        self.shared = False
+        self.frame = None
         self.pose = None
         self.geometry = self.image_for_detail = None
         if detector is detect_scene:
@@ -63,17 +65,17 @@ class Tracker:
         self.started = 0
 
     def feed(self, packet, now):
-        if len(packet) != 960 or packet[:1] not in (b'V', b'J'):
+        if len(packet) != 960 or packet[:1] not in (b'V', b'J', b'K'):
             self.reset()
             return
-        jpeg = packet[:1] == b'J'
+        jpeg = packet[:1] in (b'J',b'K')
         header = 8 if jpeg else 6
         total = int.from_bytes(packet[6:8], 'big') if jpeg else PIXELS
         key, part = packet[1:5], packet[5]
         if not part:
             self.reset()
-            self.key, self.started, self.layout = key, now, (jpeg, total)
-        if (key != self.key or self.layout != (jpeg, total) or
+            self.key, self.started, self.layout = key, now, (packet[:1], total)
+        if (key != self.key or self.layout != (packet[:1], total) or
                 not 4 <= total <= PIXELS or (jpeg and total == PIXELS) or
                 len(self.image) != part*(960-header) or now-self.started > .45):
             self.reset()
@@ -81,6 +83,7 @@ class Tracker:
         self.image.extend(packet[header:header+min(960-header, total-len(self.image))])
         if len(self.image) == total:
             if self.work is None:
+                self.work_shared = packet[:1] == b'K'
                 self.work = (key, self.started, self.pool.submit(self.infer, jpeg, bytes(self.image)))
                 self.frames += 1
             self.reset()
@@ -89,6 +92,8 @@ class Tracker:
         return self.detector(decode_jpeg(data) if jpeg else data)
 
     def poll(self, now):
+        self.frame = None
+        self.shared = False
         if self.key is not None and now-self.started > .45:
             self.reset()
         if not self.work or not self.work[2].done():
@@ -108,6 +113,9 @@ class Tracker:
             count, x, y = 255, 0, 0
             self.errors += 1
         if self.detector is detect_scene:
+            if count != 255:
+                self.frame = extra[2]
+                self.shared = getattr(self,'work_shared',False)
             if count == 1 and self.pose:
                 self.last_single = now
                 self.geometry, self.image_for_detail = extra[1:]
@@ -134,6 +142,7 @@ class Tracker:
         self.reset()
         self.work = None
         self.image_for_detail = None
+        self.frame = None
         self.pool.shutdown(wait=False, cancel_futures=True)
         if self.frames:
             metrics.record(event='vision', frames=self.frames, single=self.hits,
@@ -234,3 +243,31 @@ class Details:
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.work = None
         self.report()
+
+
+def load_objects():
+    path = Path(__file__).resolve().parent/'build/YOLOv3FP16.mlmodel'
+    if not path.exists():
+        return False
+    load = LIB.sc_load_objects
+    load.argtypes = [C.c_char_p]
+    load.restype = C.c_int
+    if not load(bytes(path)):
+        raise RuntimeError('Local object detector unavailable')
+    return True
+
+
+def detect_object(image):
+    classify = LIB.sc_object
+    classify.argtypes = [C.c_char_p, C.c_size_t, C.c_void_p, C.c_size_t]
+    classify.restype = C.c_int
+    name = C.create_string_buffer(64)
+    n = classify(image, len(image), name, len(name))
+    if n < 0:
+        raise RuntimeError('Object classification unavailable')
+    return (name.value.decode(), n == 2) if n else None
+
+
+def classify_object(image):
+    result = detect_object(image)
+    return result[0] if result else None

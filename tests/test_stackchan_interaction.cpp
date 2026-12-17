@@ -12,7 +12,7 @@ int main(int argc, char **argv) {
     static_assert(hybrid::motion_allowed(true, true));
     std::string wire;
     assert(live_tools::configure(stackchan::TOOLS_JSON, true, wire));
-    for (const char *name : {"set_actions", "set_tracking", "set_expression",
+    for (const char *name : {"set_view", "set_actions", "set_tracking", "set_expression",
                              "look_at", "center_head", "get_head_pose"}) {
         assert(hybrid::allowed(name));
         assert(live_tools::declared(wire, name));

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "HybridPolicy.hpp"
+#include "ViewConsent.hpp"
 #include "RemoteVision.hpp"
 #include <cassert>
 
@@ -19,6 +20,22 @@ int main() {
     static_assert(weak_signal(-68,true));
     static_assert(!weak_signal(-68,false));
     static_assert(!weak_signal(-65,true));
+    ViewConsent consent;
+    assert(!consent.request(10,"开启看物"));
+    for (auto phrase : {"不要开启看物", "如果开启看物呢", "开启看物？", "看看我的东西", "开启看物然后关掉"}) {
+        consent.user_at = 20;
+        assert(!consent.request(30,phrase) && !consent.permitted());
+    }
+    consent.user_at = 10;
+    assert(!consent.request(12011,"开启看物"));
+    consent.user_at = 20;
+    assert(consent.request(500,"请开启看物。"));
+    assert(!consent.permitted());
+    consent.shown();
+    assert(consent.permitted());
+    consent.stop();
+    consent.shown();
+    assert(!consent.permitted() && !consent.request(560,"开启看物"));
     VisionRecovery link;
     for (unsigned i = 1; i <= 12; ++i) {
         const uint32_t now = 0xffffff00u + (i-4)*2000u;
