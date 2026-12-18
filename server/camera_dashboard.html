@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StackChan · 视觉控制台</title>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>StackChan · 机器人控制台</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eff2ef;color:#172d28;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}main{max-width:1200px;margin:auto;padding:5vh 4vw}header,section,footer,.head{display:flex;align-items:center;justify-content:space-between;gap:16px}header{border-bottom:1px solid #cbd6d0;padding-bottom:22px}b{font:650 14px ui-monospace,monospace;letter-spacing:1.5px}h1{font-size:clamp(24px,3vw,38px);margin:10px 0 0;letter-spacing:-1px}h2{font-size:17px;margin:0}small,footer{color:#59716a;font-size:13px}#status{padding:9px 14px;background:#d7e5df;border-radius:30px;font-size:14px;white-space:nowrap}#status.on{background:#bcf3d7;color:#09663e}section{align-items:stretch;margin:26px 0;display:grid;grid-template-columns:1fr 1fr;gap:22px}article{background:white;border:1px solid #dce4df;border-radius:20px;padding:20px;min-width:0}.screen{margin:18px 0;aspect-ratio:4/3;background:#142622;border-radius:12px;position:relative;display:grid;place-items:center;color:#c1d0cb;overflow:hidden}.screen img{position:absolute;width:100%;height:100%;object-fit:contain}.screen img:not([src]){display:none}.row{padding:14px 0 0;border-top:1px solid #e2e9e6;margin-top:14px}.row strong{font-size:15px}.row small{font:14px ui-monospace,monospace;color:#146950}p{line-height:1.65;margin:7px 0;color:#415c54;overflow-wrap:anywhere}.row p{font-size:18px;color:#192f29;min-height:28px}button{padding:10px 18px;color:white;border:none;background:#204c40;font:inherit;border-radius:9px;cursor:pointer;white-space:nowrap}button:disabled{opacity:.5}#age{font-variant-numeric:tabular-nums}footer{line-height:1.65}@media(max-width:700px){section{grid-template-columns:1fr}main{padding:22px 14px}article{padding:14px}}
 .stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:20px 0 0}.stats div{padding:13px 16px;background:#e3ebe6;border-radius:12px}.stats strong{font-size:16px;display:block;margin-top:4px;font-variant-numeric:tabular-nums}main{padding-top:3vh}header{padding-bottom:14px}section{margin:16px 0}.screen{margin:12px 0}.row{margin-top:10px;padding-top:10px}.row p{margin-bottom:0}#phase{color:#235749;font-weight:600}@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}.stats div:last-child{grid-column:1/-1}}
@@ -13,8 +13,29 @@ fieldset button{padding:8px 14px;font-size:14px}
 .reset{background:#e3ebe6;color:#204c40;margin-right:6px}
 fieldset .head{flex-wrap:wrap;gap:8px}
 fieldset [role=status]{color:#146950;font-size:13px}
+#personal .fields{display:grid;grid-template-columns:1fr 2fr;gap:22px;margin:14px 0}
+#personal label{display:block;font-weight:600}
+#personal label small{float:right;font-weight:400;font-variant-numeric:tabular-nums}
+#personal input{width:100%;padding:12px;border-radius:10px;background:#f8faf9;border:1px solid #c9d7d1;font:inherit;color:inherit;margin:9px 0}
+#personal input:focus{outline:2px solid #268b6d}
+#personal textarea{min-height:84px}
+#personal fieldset{padding-bottom:16px}
+#personal .head{border-top:1px solid #e2e9e6;padding-top:14px}
+#personal p{font-size:14px}
+#personal [data-error=true]{color:#a13724}
+@media(max-width:700px){#personal .fields{grid-template-columns:1fr;gap:12px}#personal .head>div{margin-left:auto}}
+#house .head{justify-content:flex-start;margin-bottom:12px}
+#house button{padding:8px 10px;margin:0}
+#house .entry{display:flex;gap:6px;align-items:center;border-top:1px solid #e2e9e6;padding:10px 0}
+#house .entry span,#house input[type=text]{min-width:0;flex:1;overflow-wrap:anywhere}
+#house input[type=text]{padding:9px;background:#f8faf9;border:1px solid #c9d7d1;border-radius:9px;font:inherit}
+#house .done{text-decoration:line-through;color:#64796f}
+#house .remove{background:#fff1ed;color:#923923}
+#house p{font-size:14px}
+#house label{margin-left:auto}
+#house fieldset{padding-bottom:12px}
 </style><main>
-<header><div><b>STACKCHAN　/　MAC MINI　/　0.18.4</b><h1>视觉控制台</h1></div><span id="status">正在连接</span></header>
+<header><div><b>STACKCHAN　/　MAC MINI　/　0.20.3.1</b><h1>机器人控制台</h1></div><span id="status">正在连接</span></header>
 <div class="stats">
 <div><small>视觉通道</small><strong id="mode">—</strong></div>
 <div><small>语音通话</small><strong id="call">—</strong></div>
@@ -22,6 +43,31 @@ fieldset [role=status]{color:#146950;font-size:13px}
 <div><small>视觉往返</small><strong id="rtt">—</strong></div>
 <div><small>设备剩余内存</small><strong id="mem">—</strong></div>
 </div>
+<details id="personal">
+<summary>个性化 <small>名字与家庭背景 · 下次通话生效</small></summary>
+<p>家庭网络内的所有人都可以查看和修改。资料保存在 Mac mini，每次新通话都会发送给 OpenAI。留空并保存可移除对应内容。</p>
+<fieldset id="profileFields" disabled>
+<div class="fields">
+<div><label for="robotName">机器人名字 <small id="nameSize"></small></label>
+<input id="robotName" type="text" autocomplete="off" placeholder="怎么称呼我？" aria-describedby="nameSize">
+<small>最多 12 个常用汉字</small></div>
+<div><label for="homeText">家庭背景 <small id="homeSize"></small></label>
+<textarea id="homeText" rows="2" autocomplete="off" spellcheck="false" placeholder="例如家庭成员、称呼和年级" aria-describedby="homeSize"></textarea>
+<small>最多 50 个常用汉字。年龄和年级需要手动更新。</small></div>
+</div>
+<div class="head"><span role="status" id="profileStatus">展开后读取资料</span>
+<div><button type="button" class="reset" id="reloadProfile">重新读取</button><button type="button" id="saveProfile" disabled>保存设置</button></div></div>
+</fieldset></details>
+<details id="house">
+<summary>家庭共享 <small>购物 · 待办 · 记忆</small></summary>
+<fieldset disabled id="houseFields">
+<div class="head" id="kinds"><button data-kind="shopping">购物</button><button data-kind="todo">待办</button><button data-kind="memory">家庭记忆</button>
+<label><input id="voiceAccess" type="checkbox">语音读写</label></div>
+<p>家庭网内所有人均可查看和修改。开启语音读写后，相关内容会按需发送给 OpenAI。仅在明确要求时通过语音保存记忆。关闭不会清空记录。</p>
+<form class="head" id="newEntry"><input type="text" required maxlength="120" autocomplete="off" aria-label="新增内容" id="entryText"><button>添加</button></form>
+<div id="entries"></div>
+</fieldset><p id="houseStatus" role="status"></p>
+</details>
 <details><summary>模型提示词 <small>展开编辑 · 最多 400 字</small></summary>
 <p>仅用于独立视觉，通话使用固定提示词。设置保存在 Mac mini，家庭网络内共享，请勿填写敏感信息。</p>
 <section><fieldset id="Qwen" disabled>
@@ -45,6 +91,129 @@ fieldset [role=status]{color:#146950;font-size:13px}
 </main>
 <script>
 const el=id=>document.getElementById(id),put=(id,s)=>el(id).textContent=s;
+function profileEditor(){
+ const panel=el('personal'),box=el('profileFields'),save=el('saveProfile');
+ const name=el('robotName'),home=el('homeText'),status=el('profileStatus');
+ const bytes=new TextEncoder();
+ let saved=null,dirty=false,busy=false,conflict=false;
+ const values=()=>({name:name.value.trim(),household:home.value.trim().replace(/\r?\n/g,' ')});
+ function report(message,error=false){
+  status.textContent=message;status.dataset.error=String(error);
+ }
+ function update(){
+  const v=values(),n=bytes.encode(v.name).length,h=bytes.encode(v.household).length;
+  put('nameSize',n+' / 36 字节');put('homeSize',h+' / 150 字节');
+  dirty=!!saved&&(v.name!==saved.profile.name||v.household!==saved.profile.household);
+  const over=n>36||h>150;
+  save.disabled=!dirty||over||conflict;
+  report(conflict?'资料已更新，请重新读取。':over?'内容过长，请缩短后保存':dirty?'尚未保存':'与 Mac mini 一致',over||conflict);
+ }
+ async function request(write){
+  if(busy||write&&(!saved||save.disabled))return;
+  if(!write&&dirty&&!confirm('放弃未保存的修改，读取 Mac mini 上的设置？'))return;
+  const profile=values();
+  if(write&&!profile.name&&!profile.household&&!confirm('确定清空名字和家庭背景？'))return;
+  busy=box.disabled=true;
+  report(write?'正在保存…':'正在读取…');
+  try{
+   const opts={cache:'no-store',signal:AbortSignal.timeout(5000)};
+   if(write)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile,version:saved.version})});
+   const r=await fetch('/profile',opts);
+   if(r.status===409){conflict=save.disabled=true;report('其他页面已修改资料，请重新读取后再编辑。',true);return}
+   if(!r.ok)throw Error();
+   const result=await r.json();
+   conflict=false;saved=result;
+   name.value=result.profile.name;home.value=result.profile.household;
+   update();
+   if(write)report('已保存，下次通话生效');
+  }catch{report(write?'未确认保存，请检查内容和连接。':'读取失败，请重新读取。',true)}
+  finally{
+   busy=box.disabled=false;
+   name.disabled=home.disabled=!saved;
+   if(!saved)save.disabled=true;
+
+  }
+ }
+ panel.ontoggle=()=>{if(panel.open&&!dirty)request(false)};
+ name.oninput=home.oninput=update;
+ el('reloadProfile').onclick=()=>request(false);
+ save.onclick=()=>request(true);
+}
+profileEditor();
+function homeEditor(){
+ const panel=el('house'),box=el('houseFields'),voice=el('voiceAccess'),input=el('entryText');
+ const status=el('houseStatus'),list=el('entries'),tabs=el('kinds').querySelectorAll('button');
+ let kind='shopping',revision=0,readingHome=false,last='';
+ function render(data){
+  voice.checked=data.enabled[kind];
+  for(const tab of tabs){
+   const active=tab.dataset.kind===kind;
+   tab.className=active?'':'reset';
+   tab.setAttribute('aria-pressed',String(active));
+   if(active)input.placeholder='新增'+tab.textContent;
+  }
+  const rows=data.entries.filter(r=>r.kind===kind);
+  const key=kind+JSON.stringify(rows);
+  if(key===last)return;
+  last=key;
+  list.replaceChildren();
+  if(!rows.length)list.textContent='暂无记录';
+  for(const r of rows){
+   const div=document.createElement('div'),text=document.createElement('span');
+   div.className='entry';
+   text.textContent=r.text;
+   if(r.done)text.className='done';
+   div.append(text);
+   function button(label,op){
+    const b=document.createElement('button');
+    b.textContent=label;
+    b.className=op==='delete'?'remove':'reset';
+    b.onclick=()=>{
+     if(op==='delete'&&!confirm('确定删除这条记录？'))return;
+     const value=op==='edit'?prompt('修改内容',r.text)?.trim():'';
+     if(op==='edit'&&(!value||value===r.text))return;
+     sync({op,kind:r.kind,id:r.id,updated:r.updated,text:value});
+    };
+    div.append(b);
+   }
+   if(kind!=='memory')button(r.done?'恢复':'完成',r.done?'undo':'done');
+   button('编辑','edit');button('删除','delete');
+   list.append(div);
+  }
+ }
+ async function sync(change){
+  const seq=++revision;readingHome=true;
+  if(change)box.disabled=true;
+  try{
+   if(change){
+    const r=await fetch('/home',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(change),signal:AbortSignal.timeout(4000)});
+    if(!r.ok)throw Error(r.status===409?'内容重复或记录已更改，请核对':'未确认保存，请核对记录');
+    if(change.op==='add')input.value='';
+   }
+   const r=await fetch('/home',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+   if(!r.ok)throw Error();
+   const data=await r.json();
+   if(seq!==revision)return;
+   render(data);box.disabled=false;
+   status.textContent=change?'已保存':'';
+  }catch(e){
+   if(seq!==revision)return;
+   box.disabled=true;
+   status.textContent=change&&e.name==='Error'&&e.message?e.message:'状态未确认，正在重新读取';
+  }finally{if(seq===revision)readingHome=false}
+ }
+ for(const tab of tabs)tab.onclick=()=>{
+  if(kind===tab.dataset.kind)return;
+  if(input.value&&!confirm('切换后会清除未添加的内容，继续吗？'))return;
+  input.value='';kind=tab.dataset.kind;last='';box.disabled=true;sync();
+ };
+ voice.onchange=()=>sync({kind,enabled:voice.checked});
+ el('newEntry').onsubmit=e=>{e.preventDefault();if(input.value.trim())sync({kind,op:'add',text:input.value.trim(),id:0})};
+ panel.ontoggle=()=>{if(panel.open&&!readingHome)sync()};
+ setInterval(()=>{if(panel.open&&!document.hidden&&!readingHome)sync()},3500);
+}
+homeEditor();
 function photo(id,number,jpeg){
  const img=el(id);
  if(!number)img.removeAttribute('src');

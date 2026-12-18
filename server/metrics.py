@@ -34,7 +34,7 @@ def record(**values):
                              **values), separators=(',', ':')))
 
 
-def receive(data, context=None):
+def receive(data, context=None, *, heartbeat=None):
     fields, layout = (NATURAL, NATURAL_FORMAT) if data[:4] == b'T093' else (FIELDS, FORMAT)
     if len(data) != 960 or data[:4] not in (b'T084',b'T093') or any(data[4+layout.size:]):
         return False
@@ -49,6 +49,8 @@ def receive(data, context=None):
             return False
         if context is not None:
             context.device(values)
+    if heartbeat:
+        heartbeat(values)
     if on_sample:
         on_sample(values)
     record(event='sample', **values)

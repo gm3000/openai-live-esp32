@@ -39,7 +39,7 @@ inline bool configure(const char *extra, bool photo, std::string &wire) {
       ok = false;
     }
   }
-  if (ok && cJSON_GetArraySize(all) > 8)
+  if (ok && cJSON_GetArraySize(all) > LIVE_MAX_FUNCTION_TOOLS)
     ok = false;
   if (ok && cJSON_GetArraySize(all)) {
     char *json = cJSON_PrintUnformatted(all);

@@ -121,3 +121,41 @@ def test_social_only_on_quiet_return(monkeypatch):
     assert simulate() == ['session.commentary.append']
     clock[0] += 90
     assert simulate() == []
+
+
+def test_clock_survives_tracking_toggle_without_frames(monkeypatch):
+    monkeypatch.setattr(sideband.threading.Thread,'start',lambda _:None)
+    monkeypatch.setattr(sideband.threading.Thread,'is_alive',lambda _:True)
+    budget = sideband.Budget(True, True, True, clock=True)
+    budget.heartbeat('call', {'peer':1})
+    obs = budget.parked
+    assert obs.resume_until
+    budget.heartbeat('call', {'peer':1})
+    assert budget.attach('call') is obs and not obs.resume_until
+    budget.release(obs)
+    assert budget.parked is obs and not obs.frames.active and obs.resume_until
+    budget.heartbeat('call', {'peer':0})
+    assert obs.stop.is_set() and budget.parked is None
+
+
+def test_clock_once_per_minute_without_vision(monkeypatch):
+    monkeypatch.setattr(sideband.threading.Thread,'start',lambda _:None)
+    budget = sideband.Budget(True, True, True, clock=True)
+    budget.heartbeat('test', {'peer':1})
+    ticks = [100.]
+    monkeypatch.setattr(sideband.time, 'monotonic', lambda: ticks[0])
+    stamps = iter(['星期日 23:59','星期日 23:59','星期一 00:00','星期一 00:01'])
+    monkeypatch.setattr(sideband,'get_local_time',lambda:next(stamps))
+    speech = dict(type='session.input_transcript.delta', delta='private')
+    queue=[speech, speech, dict(type='session.paused'), speech,
+           dict(type='session.resumed'),dict(type='session.closed')]
+    sent = []
+    class Socket:
+        def recv(self, timeout):
+            ticks[0]+=1.1
+            return json.dumps(queue.pop(0))
+        def send(self, text):
+            sent.append(json.loads(text))
+    budget.parked.pump(Socket())
+    assert len(sent)==3 and all(t in msg['content'] for t,msg in zip(('23:59','00:00','00:01'),sent))
+    assert all(s['type']=='session.thinking.append' for s in sent)

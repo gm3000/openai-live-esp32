@@ -2,6 +2,9 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address, ip_network
 import base64
+import hashlib
+import tempfile
+import broker
 from collections import deque
 import json
 import os
@@ -12,6 +15,8 @@ import subprocess
 import threading
 import time
 from visual_context import Scene
+import sqlite3
+import home_tools
 from visual_prompts import DEFAULTS, updated
 
 HERE = Path(__file__).resolve().parent
@@ -300,12 +305,49 @@ def shutdown(proc):
     proc.stdout.close()
 
 
+class ProfileConflict(Exception):
+    pass
+
+
+class ProfileEditor:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def snapshot():
+        data = broker.read_profile()
+        version = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        return dict(profile=data, version=version)
+
+    def save(self, request):
+        if not isinstance(request, dict) or set(request) != {'profile','version'}:
+            raise ValueError('Invalid update')
+        profile = broker.validate_profile(request['profile'])
+        path = broker.PROFILE
+        with self.lock:
+            if self.snapshot()['version'] != request['version']:
+                raise ProfileConflict()
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            file = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                               delete=False)
+            temp = Path(file.name)
+            try:
+                with file:
+                    json.dump(profile, file, ensure_ascii=False)
+                    file.flush()
+                    os.fsync(file.fileno())
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+            return self.snapshot()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def do_POST(self):
-        if self.path != '/prompts':
+        if self.path not in ('/prompts', '/profile', '/home'):
             return self.send_error(404)
         if (self.headers.get('Host') != self.server.host
                 or self.headers.get('Origin') != 'http://' + self.server.host
@@ -316,10 +358,21 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get('Content-Length', '0'))
             if not 0 < size <= 12288:
                 raise ValueError()
-            self.server.dashboard.apply(json.loads(self.rfile.read(size).decode('utf-8')))
+            request = json.loads(self.rfile.read(size).decode('utf-8'))
+            if self.path == '/home':
+                result = home_tools.web_update(request)
+                if 'error' in result:
+                    return self.send_error(409)
+                return self.reply('application/json', json.dumps(result).encode())
+            if self.path == '/profile':
+                result = self.server.profile.save(request)
+                return self.reply('application/json', json.dumps(result).encode())
+            self.server.dashboard.apply(request)
+        except ProfileConflict:
+            return self.send_error(409)
         except (ValueError, RecursionError):
             return self.send_error(400)
-        except OSError:
+        except (OSError, sqlite3.Error):
             return self.send_error(503)
         self.send_response(204)
         self.end_headers()
@@ -347,6 +400,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/':
             data = self.server.page
             mime = 'text/html; charset=utf-8'
+        elif self.path == '/home':
+            try:
+                data = json.dumps(home_tools.snapshot()).encode()
+            except (OSError, sqlite3.Error):
+                return self.send_error(503)
+            mime = 'application/json'
+        elif self.path == '/profile':
+            try:
+                data = json.dumps(self.server.profile.snapshot()).encode()
+            except (OSError, ValueError, RecursionError):
+                return self.send_error(503)
+            mime = 'application/json'
         elif self.path == '/prompts':
             with dashboard.lock:
                 data = json.dumps(dict(prompts=dashboard.prompts, revision=dashboard.revision)).encode()
@@ -359,6 +424,9 @@ class Handler(BaseHTTPRequestHandler):
             if not data:
                 return self.send_error(404)
             mime = 'image/jpeg'
+        self.reply(mime, data)
+
+    def reply(self, mime, data):
         self.send_response(200)
         self.send_header('Content-Type', mime)
         self.send_header('Cache-Control','no-store')
@@ -377,6 +445,7 @@ class HomeServer(ThreadingHTTPServer):
 
 def start(bind):
     server = HomeServer((bind,47821),Handler)
+    server.profile = ProfileEditor()
     server.host = bind+':47821'
     server.page = (HERE/'camera_dashboard.html').read_bytes()
     server.dashboard = Dashboard(Path.home()/'.config/openai-live-esp32/visual-prompts.json')

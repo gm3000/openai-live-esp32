@@ -3,6 +3,7 @@
 #include "Battery.hpp"
 #include "Board.hpp"
 #include "Broker.hpp"
+#include "Countdown.hpp"
 #include "CameraBench.hpp"
 #include "HybridPolicy.hpp"
 #include "ViewConsent.hpp"
@@ -47,6 +48,12 @@ esp_err_t write_response(void *ctx, const int16_t *data, size_t samples) {
 esp_err_t execute(void *ctx, const char *name, const char *args, char *out, size_t cap,
                   bool (*cancelled)(void *), void *cancel_ctx) {
     if (!hybrid::allowed(name)) return ESP_ERR_NOT_SUPPORTED;
+    if (!strcmp(name,"countdown")) {
+        if (!stackchan::face::chat_active || !cancelled || cancelled(cancel_ctx)) return ESP_ERR_INVALID_STATE;
+        const bool ok = hybrid::countdown.request(args,esp_timer_get_time()/1000,out,cap);
+        ESP_LOGI(TAG,"Countdown ok=%d",ok);
+        return ok ? ESP_OK : ESP_ERR_INVALID_ARG;
+    }
     if (!strcmp(name,"set_view")) {
         using namespace stackchan;
         bool enable = false;
@@ -121,6 +128,7 @@ extern "C" void app_main() {
     cfg.capture_photo = snapshot;
     cfg.execute_tool = execute;
     cfg.sideband_tool = [](const char *name) {
+        if (!strncmp(name,"host_",5)) return true;
         if (!strcmp(name,"get_visual_context"))
             return stackchan::tracking::enabled.load() && stackchan::face::chat_active.load();
         return !strcmp(name,"get_current_view") && hybrid::view.permitted();
@@ -135,7 +143,7 @@ extern "C" void app_main() {
     board::view_init("StackChan");
     board::wifi_init();
     ESP_ERROR_CHECK(stackchan::init_console());
-    ESP_LOGI(TAG,"StackChan V0.18.5 adaptive tracking ready");
+    ESP_LOGI(TAG,"StackChan V0.20.3 home tools ready");
     char line[80];
     size_t used = 0;
     int64_t next = 0;

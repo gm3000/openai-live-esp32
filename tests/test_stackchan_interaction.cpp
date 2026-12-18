@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Interaction.hpp"
+#include "Countdown.hpp"
 #include "MotionPolicy.hpp"
 #include "client_tools.hpp"
 #include <cassert>
@@ -10,9 +11,30 @@ int main(int argc, char **argv) {
     static_assert(!hybrid::motion_allowed(true, false));
     static_assert(!hybrid::motion_allowed(false, false));
     static_assert(hybrid::motion_allowed(true, true));
+    hybrid::Countdown timer;
+    char out[128]{};
+    using Timer = hybrid::Countdown;
+    auto ask = [&](const char *request,int64_t now) {
+        return timer.request(request,now,out,sizeof out);
+    };
+    assert(!ask(R"({"op":"start","seconds":6000})",10));
+    assert(!ask(R"({"op":"start","seconds":0.1})",10));
+    assert(!ask(R"({"op":"start","seconds":1,"extra":true})",10));
+    assert(ask(R"({"op":"start","seconds":65})",100));
+    assert(!ask(R"({"op":"start","seconds":6})",500));
+    assert(timer.read(1099).seconds==65 && timer.read(1100).seconds==64);
+    assert(ask(R"({"op":"pause","seconds":0})",1500));
+    assert(timer.read(70000).phase==Timer::Paused && timer.read(70000).seconds==64);
+    assert(ask(R"({"op":"resume","seconds":0})",70000));
+    assert(timer.read(133599).seconds==1);
+    assert(timer.read(133600).phase==Timer::Finished);
+    assert(timer.read(138600).phase==Timer::Idle);
+    assert(ask(R"({"op":"start","seconds":5999})",5000000000LL));
+    assert(ask(R"({"op":"cancel","seconds":0})",5000000001LL));
+    assert(!timer.read(5000000001LL).total);
     std::string wire;
     assert(live_tools::configure(stackchan::TOOLS_JSON, true, wire));
-    for (const char *name : {"set_view", "set_actions", "set_tracking", "set_expression",
+    for (const char *name : {"countdown","set_view", "set_actions", "set_tracking", "set_expression",
                              "look_at", "center_head", "get_head_pose"}) {
         assert(hybrid::allowed(name));
         assert(live_tools::declared(wire, name));

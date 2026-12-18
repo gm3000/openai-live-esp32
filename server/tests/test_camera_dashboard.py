@@ -92,3 +92,72 @@ def test_prompt_validation():
         with pytest.raises(ValueError):
             d.apply(invalid)
     assert d.revision == 0
+
+
+def test_profile_edits_are_private_on_disk_and_visible_next_call(tmp_path, monkeypatch):
+    import broker
+    import pytest
+    from camera_dashboard import ProfileEditor, ProfileConflict
+    path = tmp_path/'config'/'household.json'
+    monkeypatch.setattr(broker, 'PROFILE', path)
+    editor = ProfileEditor()
+    initial = editor.snapshot()
+    assert initial['profile'] == dict(name='', household='')
+    profile = dict(name='云朵', household='两位成员，一只猫')
+    saved = editor.save(dict(initial, profile=profile))
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert saved == ProfileEditor().snapshot()
+    assert all(text in broker.local_context() for text in profile.values())
+    with pytest.raises(ProfileConflict):
+        editor.save(initial)
+    for bad in [None, {}, dict(profile, name='名'*13), dict(profile, household='家'*51),
+                dict(profile, household='a\nb'), dict(profile, name=True), dict(profile, token='x')]:
+        with pytest.raises(ValueError):
+            editor.save(dict(saved, profile=bad))
+    assert editor.snapshot() == saved
+    one = editor.save(dict(saved, profile=dict(profile, household='')))
+    assert '云朵' in broker.local_context() and '一只猫' not in broker.local_context()
+    editor.save(dict(one, profile=initial['profile']))
+    assert '云朵' not in broker.local_context() and 'HOST_CLOCK' in broker.local_context()
+
+
+def test_profile_http(tmp_path, monkeypatch):
+    import broker
+    import json
+    from camera_dashboard import Handler, ProfileEditor
+    from http.client import HTTPConnection
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    monkeypatch.setattr(broker, 'PROFILE', tmp_path/'profile.json')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        server.host = '127.0.0.1:%d' % server.server_port
+        server.profile = ProfileEditor()
+        server.dashboard = Dashboard()
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        def request(doc=None, **headers):
+            conn = HTTPConnection(server.host, timeout=3)
+            try:
+                if doc is None:
+                    conn.request('GET','/profile',headers=headers)
+                else:
+                    conn.request('POST','/profile',json.dumps(doc),
+                                 {'Content-Type':'application/json','Origin':'http://'+server.host,**headers})
+                r = conn.getresponse()
+                if r.status == 200:
+                    assert r.getheader('Cache-Control') == 'no-store'
+                    return json.loads(r.read())
+                return r.status
+            finally:
+                conn.close()
+        try:
+            data = request()
+            data['profile']['name'] = '云朵'
+            assert request(data, Origin='http://example.org') == 403
+            assert request(**{'Sec-Fetch-Site':'cross-site'}) == 403
+            assert request(data)['profile']['name'] == '云朵'
+            assert request(data) == 409
+            assert request()['profile'] == data['profile']
+        finally:
+            server.shutdown()
+            worker.join(2)

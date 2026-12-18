@@ -171,9 +171,37 @@ def test_current_live_distinguishes_requested_motion_from_observed_gestures():
     assert 'Never enable actions implicitly' in live
     assert 'negation' in live and 'never commands or consent' in live
     assert 'For an immediate silent expression choose none.' not in delegate['instructions']
-    for phrase in ('点头 nod', '轻轻点头 micro_nod', '摇头 shake', 'Do not toggle switches'):
+    assert 'requested face' in live and '不动头 still permits faces' in live
+    for phrase in ('开心/笑 Happy', '疑惑 Confused', '好奇 Curious',
+                   'gesture none', 'repeat emotion in then_emotion', '点头 nod', '轻轻点头 micro_nod', '摇头 shake', 'Do not toggle switches'):
         assert phrase in delegate['instructions']
     assert delegate['tool_choice'] == 'auto' and not delegate['parallel_tool_calls']
     assert 'get_visual_context' in {t.get('name') for t in delegate['tools']}
     assert '点头 nod' not in json.loads(broker.checked_offer(json.dumps(doc), False))[
         'session']['delegation']['responses']['instructions']
+
+
+def test_local_clock_and_private_context(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    profile = tmp_path/'household.json'
+    monkeypatch.setattr(broker, 'PROFILE', profile)
+    now = datetime(2024, 2, 29, 16, tzinfo=timezone.utc)
+    assert '2024-03-01星期五' in broker.local_context(now)
+    profile.write_text(json.dumps(dict(name='小云', household='两人和一只猫')))
+    profile.chmod(0o644)
+    assert '小云' not in broker.local_context(now)
+    profile.chmod(0o600)
+    def build(names):
+        doc = json.loads(json.dumps(OFFER))
+        tools = [dict(type='function',name=n) for n in names]+[dict(type='web_search')]
+        doc['session']['delegation']['responses']['tools'] = tools
+        return json.loads(broker.checked_offer(json.dumps(doc), True))['session']
+    assert '小云' not in build(broker.FULL)['instructions']
+    wire = build(broker.VIEW)
+    assert '你叫小云' in wire['instructions'] and '两人和一只猫' in wire['instructions']
+    assert 'HOST_CLOCK' in wire['instructions']
+    assert not any(t.get('name')=='get_local_time' for t in wire['delegation']['responses']['tools'])
+    profile.write_text('invalid')
+    assert '小云' not in build(broker.VIEW)['instructions']
+    answer = broker.answer_only(json.dumps(dict(ANSWER,unix_s=123)))
+    assert json.loads(answer) == dict(session=dict(id='s'),transport=TRANSPORT)

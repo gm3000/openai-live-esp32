@@ -10,6 +10,7 @@ import time
 from websockets.sync.client import connect
 
 import host
+from broker import get_local_time
 import keyframes
 from visual_context import Lookup
 from conversation import Conversation
@@ -44,14 +45,28 @@ class Presence:
 
 class Budget:
     """Shared across tracking reconnects within one paired call."""
-    def __init__(self, gestures=False, multimodal=False, contextual=False):
+    def __init__(self, gestures=False, multimodal=False, contextual=False, clock=False):
         self.limit = keyframes.Limit()
+        self.clock = clock
         self.contextual = contextual
         self.multimodal = multimodal
         self.gestures = gestures
         self.used = False
         self.parked = None
         self.lock = threading.Lock()
+
+    def heartbeat(self, sid, values):
+        # While the paired call has no vision stream, reuse one event socket.
+        if not self.clock or not sid:
+            return
+        if not values.get('peer'):
+            self.discard()
+            return
+        with self.lock:
+            if self.parked and self.parked.worker.is_alive() and not self.parked.stop.is_set():
+                return
+            self.parked = Observer(sid, self)
+            self.parked.resume_until = float('inf')
 
     def attach(self, sid):
         with self.lock:
@@ -69,6 +84,12 @@ class Budget:
     def release(self, observer):
         # A dropped camera socket need not force a new cloud handshake.
         # Retain only the event transport, never a frame or permission.
+        if self.clock and self.contextual and not observer.stop.is_set():
+            observer.disconnect()
+            observer.resume_until = float('inf')
+            with self.lock:
+                self.parked = observer
+            return
         if not self.contextual or not observer.frames.active or observer.stop.is_set():
             observer.close()
             return
@@ -137,6 +158,7 @@ class Observer:
         if not re.fullmatch('[a-zA-Z0-9_-]{1,127}', sid):
             raise ValueError('Invalid session')
         self.sid = sid
+        self.attached_before = False
         self.resume_until = self.generation = 0
         self.url = 'wss://api.openai.com/v1/live/sessions/' + sid + '/attach'
         self.presence = Presence()
@@ -285,7 +307,18 @@ class Observer:
                     print('Sideband unavailable', type(exc).__name__, flush=True)
 
     def pump(self, ws):
+        from home_tools import Calls
+        calls = Calls(self.sid) if self.budget and self.budget.clock else None
+        try:
+            self._pump(ws, calls)
+        finally:
+            if calls:
+                calls.reset()
+
+    def _pump(self, ws, calls):
         pending = {}
+        last_clock = None
+        clock_check = 0
         last = float('-inf')
         quiet_since = time.monotonic()
         paused = False
@@ -299,9 +332,18 @@ class Observer:
         reply = None
         visual_sent = None
         hint_turn = hint_key = None
+        reattached = self.attached_before
+        self.attached_before = True
         print('Sideband attached', flush=True)
         while not self.stop.is_set():
             now = time.monotonic()
+            if calls and not paused:
+                commands = calls.take(now)
+                if commands and not self.stop.is_set():
+                    for command in commands:
+                        ws.send(command)
+                    print('Host tool output sent', flush=True)
+                    backend_busy = True
             if generation != self.generation:
                 generation = self.generation
                 pending.clear()
@@ -311,6 +353,20 @@ class Observer:
                 measure = None
                 input_tick = backend_busy = False
                 quiet_since = now
+            if self.budget and self.budget.clock and not paused and now >= clock_check:
+                clock_check = now + 1
+                stamp = get_local_time()
+                if stamp != last_clock:
+                    key = 'clock_'+secrets.token_hex(8)
+                    notice = ''
+                    if reattached:
+                        notice = ('家庭工具通道刚恢复。如仍在等待刚才的清单或记忆结果，'
+                                  '只说明上次结果未确认，不重试。没有未答问题则保持安静。')
+                        reattached = False
+                    ws.send(json.dumps(dict(type='session.thinking.append', event_id=key,
+                        delegation_id=None, content='HOST_CLOCK 当前'+stamp+'。仅供查询，不主动播报。'+notice)))
+                    pending[key] = now
+                    last_clock = stamp
             self.frames.expire(now)
             hint = self.hint
             if hint and hint_turn and self.context and not paused and not self.resume_until:
@@ -483,11 +539,15 @@ class Observer:
                                            'session.input_transcript.delta', 'session.output_transcript.delta',
                                            'session.delegation.created', 'response.event', '"error"')):
                 continue
-            if len(raw)>8192 and 'response.event' not in raw:
+            if len(raw)>8192 and 'response.event' not in raw and 'session.delegation.created' not in raw:
                 continue
             event = json.loads(raw)
             kind = event.get('type')
-            if self.resume_until and kind not in ('session.paused','session.resumed','session.closed'):
+            # Household tools work with the camera off, even on a parked socket.
+            if calls and not self.stop.is_set():
+                calls.event(event, time.monotonic())
+            if self.resume_until and kind not in ('session.paused','session.resumed','session.closed',
+                                                 'session.thinking.appended'):
                 continue
             if visual_sent is not None:
                 sent_at, did, rid = visual_sent
@@ -552,6 +612,9 @@ class Observer:
                 quiet_since = time.monotonic()
                 if kind in ('session.paused', 'session.resumed'):
                     paused = kind == 'session.paused'
+                    if not paused:
+                        clock_check = 0
+                        last_clock = None
                     if paused:
                         self.paused.set()
                     self.reset_view()
@@ -571,6 +634,9 @@ class Observer:
             if kind in ('session.thinking.appended', 'session.commentary.appended'):
                 sent = pending.pop(event.get('client_event_id'), None)
                 if sent is not None:
+                    if event.get('client_event_id','').startswith('clock_'):
+                        print('Host clock acknowledged ms=%d' % ((time.monotonic()-sent)*1000), flush=True)
+                        continue
                     if self.hint and event.get('client_event_id','').startswith('local_'):
                         self.hint(time.monotonic(), None, event['client_event_id'])
                         print('Local description acknowledged ms=%d' % ((time.monotonic()-sent)*1000), flush=True)

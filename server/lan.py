@@ -364,13 +364,14 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                 channel = pairing.receive(join, addr, time.monotonic())
                 if not isinstance(channel, Channel):
                     continue
-                if budget and not pairing.vision_only:
+                if budget and not pairing.vision_only and not pairing.metrics_only:
                     budget.discard()
                 if pairing.metrics_only:
                     packet = stream.recv(1)
                     message = channel.unpack(packet) if packet else None
                     if message and message[0] == EVENT:
-                        metrics.receive(message[1])
+                        metrics.receive(message[1], heartbeat=(
+                            (lambda values: budget.heartbeat(sid, values)) if budget else None))
                 elif pairing.local_vision:
                     # An idle camera must never inherit the previous conversation.
                     sid = None
@@ -385,7 +386,7 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                     sid = None
                     if social:
                         from sideband import Budget
-                        budget = Budget(gestures, multimodal, contextual=multimodal)
+                        budget = Budget(gestures, multimodal, contextual=multimodal, clock=multimodal)
                         sid = exchange(stream, channel, EVENT, social=True)
                     else:
                         sid = exchange(stream, channel, EVENT)

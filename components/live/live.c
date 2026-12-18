@@ -118,7 +118,7 @@ static live_result_t parse(const char *json, size_t length, cJSON **out) {
 
 static bool function_tools_valid(const cJSON *tools) {
   if (!cJSON_IsArray(tools) || cJSON_GetArraySize(tools) < 1 ||
-      cJSON_GetArraySize(tools) > 8)
+      cJSON_GetArraySize(tools) > LIVE_MAX_FUNCTION_TOOLS)
     return false;
   const cJSON *tool;
   cJSON_ArrayForEach(tool, tools) {

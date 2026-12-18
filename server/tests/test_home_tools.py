@@ -1,0 +1,179 @@
+import json
+import time
+import pytest
+
+import broker
+import home_tools as h
+import sideband
+from test_broker import OFFER, RESPONSES
+from test_keyframes import events
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "DB", tmp_path / "db")
+    monkeypatch.setattr(broker, "PROFILE", tmp_path / "profile")
+
+
+def operation(op="add", text="苹果", kind="shopping", id=0):
+    return dict(kind=kind, op=op, id=id, text=text)
+
+
+def test_permissions_receipts_and_cancel():
+    args = operation(kind="memory")
+    assert h.household(args, "blocked", lambda: False, {})["error"] == "disabled"
+    h.web_update(dict(kind="memory", enabled=True))
+    assert h.household(args, "1", lambda: True, {})["error"] == "cancelled"
+    assert not h.snapshot()["entries"]
+    assert h.household(args, "1", lambda: False, {})["saved"]
+    assert h.household(args, "1", lambda: False, {})["error"] == "already_handled"
+    h.web_update(dict(kind="memory", enabled=False))
+    assert (
+        h.household(operation("list", "", "memory"), "2", lambda: False, {})["error"]
+        == "disabled"
+    )
+    assert h.DB.stat().st_mode & 0o777 == 0o600
+    assert len(h.snapshot()["entries"]) == 1
+
+
+def test_shared_edits_and_forget():
+    h.web_update(operation())
+    h.web_update(operation())
+    (r,) = h.snapshot()["entries"]
+    d = dict(operation("done", "", id=r["id"]), updated=r["updated"])
+    assert h.web_update(d)["ok"]
+    assert h.web_update(d)["error"] == "changed_or_missing"
+    h.web_update(operation())
+    assert not h.snapshot()["entries"][0]["done"]
+    h.web_update(dict(kind="shopping", enabled=True))
+    delete = operation("delete", "", id=r["id"])
+    assert h.household(delete, "1", lambda: False, {})["error"] == "list_first"
+    assert (
+        h.household(delete, "2", lambda: False, {r["id"]: r["updated"]})["error"]
+        == "changed_or_missing"
+    )
+    (row,) = h.snapshot()["entries"]
+    assert h.household(delete, "3", lambda: False, {r["id"]: row["updated"]})["ok"]
+    assert not h.snapshot()["entries"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        operation("delete", ""),
+        operation("done", "", "memory", 1),
+        operation("add", ""),
+        operation(id=False),
+        operation(text="abc\n"),
+        operation(kind="other"),
+        {},
+    ],
+)
+def test_invalid(args):
+    with pytest.raises(ValueError):
+        h.web_update(args)
+
+
+def call(args, **kw):
+    seq = events(**kw)
+    seq[2]["event"]["item"].update(name="host_home", arguments=json.dumps(args))
+    return seq
+
+
+def test_parked_without_camera(monkeypatch):
+    monkeypatch.setattr(sideband.Observer, "run", lambda self: None)
+    h.web_update(dict(kind="shopping", enabled=True))
+    observer = sideband.Observer("s", sideband.Budget(clock=True))
+    observer.resume_until = float("inf")
+    inputs = [dict(type="session.input_transcript.delta", delta="测试")] + call(
+        operation(text="甲|乙")
+    )
+    outputs = []
+    end = time.monotonic() + 2
+
+    class WS:
+        def recv(self, timeout):
+            if inputs:
+                return json.dumps(inputs.pop(0))
+            if (
+                time.monotonic() > end
+                or outputs
+                and outputs[-1]["type"] == "response.create"
+            ):
+                observer.stop.set()
+            time.sleep(0.005)
+            raise TimeoutError
+
+        def send(self, data):
+            outputs.append(json.loads(data))
+
+    observer.pump(WS())
+    assert outputs[-2]["item"]["call_id"] == "call_1"
+    assert outputs[-1]["type"] == "response.create"
+    assert len(h.snapshot()["entries"]) == 2
+
+
+def test_no_speech_or_interrupted():
+    c = h.Calls("s")
+    h.web_update(dict(kind="shopping", enabled=True))
+    for e in call(operation()):
+        c.event(e, time.monotonic())
+    assert "need_new_request" in c.take(time.monotonic())[0]
+    c.event(dict(type="session.input_transcript.delta", delta="测试"), time.monotonic())
+    seq = call(operation(), cid="c2")
+    for e in seq[:-1]:
+        c.event(e, time.monotonic())
+    c.event(dict(type="session.paused"), time.monotonic())
+    c.event(seq[-1], time.monotonic())
+    assert c.take(time.monotonic()) is None
+    assert not h.snapshot()["entries"]
+
+
+@pytest.mark.parametrize("profile", [broker.VIEW, broker.AGENT])
+def test_capability(profile):
+    tools = [dict(type="function", name=n) for n in profile] + [dict(type="web_search")]
+    d = json.loads(json.dumps(OFFER))
+    d["session"]["delegation"]["responses"] = dict(RESPONSES, tools=tools)
+    assert (b"host_home" in broker.checked_offer(json.dumps(d), True)) == (
+        profile == broker.AGENT
+    )
+    assert not broker.valid_tools(tools + [h.SCHEMA])
+
+
+def test_empty_memory_is_not_failure_or_retry():
+    h.web_update(dict(kind="memory", enabled=True))
+    c = h.Calls("s")
+    c.event(dict(type="session.input_transcript.delta", delta="测试"), time.monotonic())
+    for e in call(operation("list", "", "memory")):
+        c.event(e, time.monotonic())
+    c.future.result(timeout=1)
+    output, resume = map(json.loads, c.take(time.monotonic()))
+    assert json.loads(output["item"]["output"]) == dict(
+        items=[], more=False, status="no_match"
+    )
+    assert resume["type"] == "response.create"
+    assert c.take(time.monotonic()) is None
+    assert not h.snapshot()["entries"]
+
+
+def test_reconnect_notice_once_without_replaying_calls(monkeypatch):
+    monkeypatch.setattr(sideband.Observer, "run", lambda self: None)
+    observer = sideband.Observer("test", sideband.Budget(clock=True))
+    observer.resume_until = float("inf")
+    sent = []
+
+    class Socket:
+        def send(self, data):
+            sent.append(json.loads(data))
+
+        def recv(self, timeout):
+            if len(sent) == 1:
+                raise ConnectionError
+            return json.dumps(dict(type="session.closed"))
+
+    with pytest.raises(ConnectionError):
+        observer.pump(Socket())
+    observer.pump(Socket())
+    assert len(sent) == 2
+    assert "刚恢复" not in sent[0]["content"] and "刚恢复" in sent[1]["content"]
+    assert all(m["type"] == "session.thinking.append" for m in sent)

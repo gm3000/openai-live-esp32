@@ -5,7 +5,7 @@
 namespace hybrid {
 // capture_photo is dispatched by the upstream SDK and web_search by Responses.
 inline bool allowed(const char *name) {
-    return name && (!strcmp(name,"set_view") || !strcmp(name,"set_expression") || !strcmp(name,"set_tracking") ||
+    return name && (!strcmp(name,"countdown") || !strcmp(name,"set_view") || !strcmp(name,"set_expression") || !strcmp(name,"set_tracking") ||
                     !strcmp(name,"set_actions") || !strcmp(name,"look_at") ||
                     !strcmp(name,"center_head") || !strcmp(name,"get_head_pose"));
 }

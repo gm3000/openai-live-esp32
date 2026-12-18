@@ -1,6 +1,7 @@
 #include "FaceView.hpp"
 #ifdef STACKCHAN_HYBRID
 #include "HybridPolicy.hpp"
+#include "Countdown.hpp"
 #include "ViewConsent.hpp"
 #endif
 #include "Tracking.hpp"
@@ -23,7 +24,45 @@ constexpr unsigned wifi_green = 0x29d9b5;
 constexpr int cheek_opacity = 220;
 lv_obj_t *panel, *touch, *eyes[2], *cheeks[2], *mouth, *tongue, *smile;
 #ifdef STACKCHAN_HYBRID
-lv_obj_t *view_indicator;
+lv_obj_t *view_indicator, *clock_panel, *features;
+hybrid::Countdown::Display timer_state{};
+bool flashing;
+
+void draw_clock(lv_event_t *event) {
+  lv_area_t a;
+  lv_obj_get_coords(clock_panel,&a);
+  auto *layer = lv_event_get_layer(event);
+  const auto state = timer_state;
+  if (!state.total) return;
+  using T = hybrid::Countdown;
+  const unsigned color = state.phase==T::Finished ? (flashing ? 0xffb348 : 0xff774e) :
+                         state.phase==T::Paused ? 0xffc270 : 0x62dfbd;
+  StatusPen pen{layer,a.x1+160,a.y1+44,lv_color_hex(color)};
+  const unsigned digits[] = {state.seconds/600, state.seconds/60%10,
+                             state.seconds%60/10,state.seconds%10};
+  constexpr unsigned masks[] = {63,6,91,79,102,109,125,7,127,111};
+  constexpr int centers[] = {-92,-36,36,92};
+  for (int i=0;i<4;++i) {
+    const auto m = masks[digits[i]];
+    const int x = centers[i];
+    if (m&1) pen.line(x-13,-35,x+13,-35,8);
+    if (m&2) pen.line(x+19,-28,x+19,-7,8);
+    if (m&4) pen.line(x+19,7,x+19,28,8);
+    if (m&8) pen.line(x-13,35,x+13,35,8);
+    if (m&16) pen.line(x-19,7,x-19,28,8);
+    if (m&32) pen.line(x-19,-28,x-19,-7,8);
+    if (m&64) pen.line(x-13,0,x+13,0,8);
+  }
+  if (state.phase==T::Paused) {
+    for (int x : {-5,5}) pen.line(x,-10,x,10,4);
+  } else {
+    for (int y : {-13,13}) pen.line(0,y,0,y+1,8);
+  }
+  StatusPen rail{layer,pen.x,pen.y,lv_color_hex(0x253b38)};
+  rail.line(-110,53,110,53,5);
+  if (state.seconds) pen.line(-110,53,-110+int(220*state.seconds/state.total),53,5);
+}
+
 #endif
 lv_obj_t *subtitle, *badge, *session_icon, *tracking_icon, *dots[3];
 uint32_t live_since;
@@ -163,6 +202,13 @@ void gesture(lv_event_t *e) {
       held = true;
       return;
     }
+#ifdef STACKCHAN_HYBRID
+    if (!full && down.y>=56 && down.y<150 && timer_state.total) {
+      held = true;
+      hybrid::countdown.cancel();
+      return;
+    }
+#endif
     if (!busy) {
       held = true;
       preview = !preview;
@@ -317,6 +363,22 @@ void frame(lv_timer_t *) {
     return;
   update_agent(now);
   drawer.tick(now, lv_obj_has_state(touch, LV_STATE_PRESSED));
+#ifdef STACKCHAN_HYBRID
+  const auto clock = hybrid::countdown.read(esp_timer_get_time()/1000);
+  const bool flash = clock.phase==hybrid::Countdown::Finished && (now/650)%2;
+  if (clock.seconds!=timer_state.seconds || clock.phase!=timer_state.phase ||
+      clock.total!=timer_state.total || flash!=flashing) {
+    timer_state = clock;
+    flashing = flash;
+    show(features,!clock.total);
+    show(clock_panel,clock.total);
+    lv_obj_invalidate(clock_panel);
+  }
+  if (clock.total) {
+    lv_obj_set_y(clock_panel,43 + drawer.offset*21/64);
+    return;
+  }
+#endif
   const bool thinking = mood == Mood::Thinking || connecting;
   const bool joy = mood == Mood::Happy || mood == Mood::Laugh;
   const bool shy = mood == Mood::Shy, sad = mood == Mood::Sad;
@@ -506,6 +568,15 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   lv_obj_set_style_text_font(mark, &live_font_22, 0);
   lv_obj_set_pos(mark, 265, 27);
   lv_label_set_text(mark, "");
+#ifdef STACKCHAN_HYBRID
+  features = box(panel,320,240,0,false);
+  for (auto *part : {eyes[0],eyes[1],cheeks[0],cheeks[1],dots[0],dots[1],dots[2],
+                     mouth,smile,arches[0],arches[1],tear,round_lip,mark})
+    lv_obj_set_parent(part,features);
+  clock_panel = box(panel,320,104,0,false);
+  lv_obj_add_event_cb(clock_panel, draw_clock, LV_EVENT_DRAW_MAIN, nullptr);
+  show(clock_panel,false);
+#endif
   toggle = box(screen, 86, 44, 0, false);
   lv_obj_set_pos(toggle, 2, 191);
   lv_obj_set_clickable(toggle, true);
@@ -568,6 +639,7 @@ bool update(const live_esp32_status_t &s, bool online, bool covered) {
   if (!s.active || !active || tracking::enabled.load())
     full = false;
 #ifdef STACKCHAN_HYBRID
+  if (hybrid::countdown.read(esp_timer_get_time()/1000).total) full = false;
   if (s.busy && hybrid::local_camera) tracking::enable(false);
 #endif
   busy = s.busy;
