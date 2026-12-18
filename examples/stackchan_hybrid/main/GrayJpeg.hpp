@@ -23,7 +23,7 @@ public:
         encoder = nullptr;
         storage = nullptr;
     }
-    unsigned encode(const uint8_t *rgb, uint8_t *out, unsigned limit) {
+    unsigned encode(const uint8_t *rgb, uint8_t *out, unsigned limit, int luma_offset = -1) {
         if (!encoder) {
             auto cfg = gray_config();
             if (jpeg_enc_open(&cfg,&encoder) != JPEG_ERR_OK) return 0;
@@ -33,6 +33,7 @@ public:
         }
         const auto start = esp_timer_get_time();
         for (unsigned i=0; i<pixels; ++i) {
+            if (luma_offset >= 0) { storage[i] = rgb[2*i+luma_offset]; continue; }
             unsigned p = (rgb[2*i]<<8) | rgb[2*i+1];
             storage[i] = ((p>>11)*77 + ((p>>5)&63)*75 + (p&31)*29)>>5;
         }

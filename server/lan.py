@@ -281,9 +281,12 @@ def track_only(stream, channel, sid=None, social=None):
                 message = channel.unpack(packet)
                 if not message or message[0] != EVENT:
                     return
-                if metrics.receive(message[1], observer.context if observer else None):
+                if metrics.receive(message[1], observer.context if observer else None,
+                                   heartbeat=social.report_switches if rich and social.clock else None):
                     deadline = now+timeout
                     continue
+                if getattr(social, 'alpha_vision', False) and message[1][:1] != b'J':
+                    return
                 if message[1][:1] not in (b'V', b'J', b'K'):
                     return
                 if observer and message[1][:1] != b'K' and message[1][5] == 0:
@@ -386,8 +389,12 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                     sid = None
                     if social:
                         from sideband import Budget
-                        budget = Budget(gestures, multimodal, contextual=multimodal, clock=multimodal)
+                        budget = Budget(gestures, multimodal, contextual=multimodal, clock=multimodal, demand_only=multimodal)
                         sid = exchange(stream, channel, EVENT, social=True)
+                        if getattr(channel, 'alpha_vision', False):
+                            # No household, proactive gesture or image sharing channel.
+                            budget = Budget(contextual=True, demand_only=True)
+                            budget.alpha_vision = True
                     else:
                         sid = exchange(stream, channel, EVENT)
                 else:

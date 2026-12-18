@@ -11,6 +11,7 @@ import re
 import sqlite3
 import threading
 import time
+import tool_receipts
 
 DB = Path.home() / ".config/openai-live-esp32/home.sqlite3"
 KINDS = ("shopping", "todo", "memory")
@@ -175,7 +176,7 @@ SCHEMA = dict(
     type="function",
     name="host_home",
     strict=True,
-    description='Shared lists and explicit memories. list: optional keyword. add: separate items with |. id=0 for list/add. Unused text="".',
+    description='Explicit memory: add directly. Recall: list. Separate shopping/todo additions with |. id=0 for list/add. Unused text="".',
     parameters=dict(
         type="object",
         additionalProperties=False,
@@ -229,6 +230,10 @@ class Calls:
         self.speech = 0
         self.pending = False
         self.awaiting = None
+
+    def suppress_observations(self, now):
+        # Keep tracking running locally while the model finishes a household call.
+        return self.pending or (self.awaiting is not None and now - self.awaiting < 6)
 
     def event(self, e, now):
         kind = e.get("type")
@@ -295,7 +300,15 @@ class Calls:
                     or cid in self.seen
                 ):
                     return
-                print("Host function received", flush=True)
+                # Only log validated operation labels. Never log text or identifiers.
+                self.operation = "unknown"
+                if name == "host_home":
+                    try:
+                        category, op, _, _ = validate(json.loads(item.get("arguments")))
+                        self.operation = category + "." + op
+                    except (ValueError, TypeError, RecursionError):
+                        pass
+                print("Host function received", self.operation, flush=True)
                 self.seen.append(cid)
                 self.cid = cid
                 self.start = now
@@ -339,9 +352,28 @@ class Calls:
             if not result["items"]:
                 result["status"] = "no_match"
         self.awaiting = now
+        error = result.get("error")
+        state = {
+            "disabled": "已禁用",
+            "cancelled": "已取消",
+            "already_handled": "重复拦截",
+            "need_new_request": "未授权",
+            "timeout_check_status": "超时未确认",
+            "changed_or_missing": "记录已变更",
+            "list_first": "请先查询",
+        }.get(
+            error,
+            "失败"
+            if error
+            else "无匹配"
+            if result.get("status") == "no_match"
+            else "完成",
+        )
+        tool_receipts.history.finish(self.cid, state, now, self.operation)
         print(
             "Host tool",
             self.name,
+            self.operation,
             "result",
             result.get("error", "ok"),
             "ms",

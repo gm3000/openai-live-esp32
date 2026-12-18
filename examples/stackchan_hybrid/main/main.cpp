@@ -4,6 +4,7 @@
 #include "Board.hpp"
 #include "Broker.hpp"
 #include "Countdown.hpp"
+#include "ToolReceipts.hpp"
 #include "CameraBench.hpp"
 #include "HybridPolicy.hpp"
 #include "ViewConsent.hpp"
@@ -127,6 +128,9 @@ extern "C" void app_main() {
     cfg.tools_json = stackchan::TOOLS_JSON;
     cfg.capture_photo = snapshot;
     cfg.execute_tool = execute;
+    cfg.tool_finished = [](const char *id, const char *name, bool ok, const char *detail, uint32_t us) {
+        hybrid::receipts.add(id, name, ok, detail, us);
+    };
     cfg.sideband_tool = [](const char *name) {
         if (!strncmp(name,"host_",5)) return true;
         if (!strcmp(name,"get_visual_context"))
@@ -143,7 +147,7 @@ extern "C" void app_main() {
     board::view_init("StackChan");
     board::wifi_init();
     ESP_ERROR_CHECK(stackchan::init_console());
-    ESP_LOGI(TAG,"StackChan V0.20.3 home tools ready");
+    ESP_LOGI(TAG,"StackChan V0.20.5 follow diagnostics ready");
     char line[80];
     size_t used = 0;
     int64_t next = 0;

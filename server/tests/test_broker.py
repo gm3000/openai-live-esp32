@@ -205,3 +205,164 @@ def test_local_clock_and_private_context(tmp_path, monkeypatch):
     assert '小云' not in build(broker.VIEW)['instructions']
     answer = broker.answer_only(json.dumps(dict(ANSWER,unix_s=123)))
     assert json.loads(answer) == dict(session=dict(id='s'),transport=TRANSPORT)
+
+
+def test_agent_immediate_face_requires_tool_even_when_silent():
+    doc = json.loads(json.dumps(OFFER))
+    session = doc['session']
+    session['instructions'] = ('Sideband tool: get_visual_context. '
+                               'For a silent face or eyes now use gesture none, '
+                               'without any spoken acknowledgement. Do not wait for further speech.')
+    session['delegation']['responses']['tools'] = [
+        dict(type='function', name=n) for n in sorted(broker.AGENT)
+    ] + [dict(type='web_search')]
+    result = json.loads(broker.checked_offer(json.dumps(doc), True))['session']
+    backend = result['delegation']['responses']
+    assert '没有表情回执' in result['instructions']
+    assert 'without any spoken acknowledgement' not in result['instructions']
+    assert 'Expression accepted' in backend['instructions']
+    assert 'gesture=none' in backend['instructions']
+    assert '开心表情' in next(t for t in backend['tools'] if t.get('name') == 'set_expression')['description']
+
+
+def test_alpha_voice_pairing(monkeypatch):
+    import hybrid_check
+    secret = os.urandom(32)
+    monkeypatch.setattr(lan, 'key', lambda: secret)
+    exchange = broker.exchange
+
+    def create(body):
+        msg = json.loads(body)
+        assert msg['transport'] == TRANSPORT
+        session = msg['session']
+        assert '中文' in session.pop('instructions')
+        expected = broker.alpha_voice_session()
+        expected.pop('instructions')
+        assert session == expected
+        return json.dumps(ANSWER).encode()
+
+    monkeypatch.setattr(broker, 'exchange',
+                        lambda s, c, k: exchange(s, c, k, create, social=True))
+    offer = dict(session=broker.alpha_voice_session(), transport=TRANSPORT)
+    reply = hybrid_check.via_pairing(json.dumps(offer).encode())
+    assert json.loads(reply)['session'] == {'id': 's'}
+
+
+@pytest.mark.parametrize('field', ['model', 'delegation', 'audio', 'tools', 'idle_timeout_s'])
+def test_alpha_voice_rejects_overrides(field):
+    session = broker.alpha_voice_session()
+    session[field] = 'unexpected'
+    with pytest.raises(ValueError):
+        broker.checked_offer(json.dumps(dict(session=session, transport=TRANSPORT)).encode())
+
+
+def test_alpha_face_single_tool():
+    session = broker.alpha_face_session()
+    result = json.loads(broker.checked_offer(json.dumps(dict(
+        session=session, transport=TRANSPORT)), social=True))
+    response = result['session']['delegation']['responses']
+    assert [tool['name'] for tool in response['tools']] == ['set_expression']
+    props = response['tools'][0]['parameters']['properties']
+    assert props['gesture']['enum'] == ['none']
+    assert len(props['emotion']['enum']) == 11
+    assert result['transport'] == TRANSPORT
+    assert 'set_expression' in result['session']['instructions']
+
+
+@pytest.mark.parametrize('change', ['camera', 'motion', 'extra', 'model'])
+def test_alpha_face_denies_extra_capabilities(change):
+    session = broker.alpha_face_session()
+    response = session['delegation']['responses']
+    if change == 'camera':
+        response['tools'][0]['name'] = 'capture_photo'
+    elif change == 'motion':
+        response['tools'][0]['parameters']['properties']['gesture']['enum'].append('nod')
+    elif change == 'extra':
+        response['tools'].append({'type': 'web_search'})
+    else:
+        response['model'] = 'other'
+    with pytest.raises(ValueError):
+        broker.checked_offer(json.dumps(dict(session=session, transport=TRANSPORT)), social=True)
+
+
+def test_alpha_vision_paired_negotiation(monkeypatch):
+    import hybrid_check
+    secret = os.urandom(32)
+    monkeypatch.setattr(lan, 'key', lambda: secret)
+    exchange = broker.exchange
+    seen = []
+
+    def create(body):
+        config = json.loads(body)['session']
+        response = config['delegation']['responses']
+        seen.extend(t['name'] for t in response['tools'])
+        assert response['parallel_tool_calls'] is False
+        assert response['tools'][0]['parameters']['properties']['gesture']['enum'] == ['none']
+        return json.dumps(ANSWER).encode()
+
+    def paired(stream, channel, kind):
+        sid = exchange(stream, channel, kind, create, social=True)
+        assert channel.alpha_vision
+        return sid
+
+    monkeypatch.setattr(broker, 'exchange', paired)
+    session = broker.alpha_vision_session()
+    assert len(session['delegation']['responses']['tools']) == 2
+    reply = hybrid_check.via_pairing(json.dumps(dict(session=session, transport=TRANSPORT)).encode())
+    assert json.loads(reply)['session'] == {'id': 's'}
+    assert seen == ['set_expression', 'set_tracking', 'get_visual_context']
+
+
+@pytest.mark.parametrize('name', ['capture_photo', 'get_current_view', 'set_actions', 'get_visual_context'])
+def test_alpha_vision_rejects_extra_tools(name):
+    session = broker.alpha_vision_session()
+    session['delegation']['responses']['tools'].append(dict(name=name, type='function'))
+    with pytest.raises(ValueError):
+        broker.checked_offer(json.dumps(dict(session=session, transport=TRANSPORT)))
+
+
+def test_alpha_motion_negotiation(monkeypatch):
+    import hybrid_check
+    secret = os.urandom(32)
+    monkeypatch.setattr(lan, 'key', lambda: secret)
+    exchange = broker.exchange
+
+    def create(body):
+        config = json.loads(body)['session']
+        response = config['delegation']['responses']
+        assert response['parallel_tool_calls'] is False
+        tools = {t['name']: t for t in response['tools']}
+        assert set(tools) == {'set_actions', 'set_tracking', 'set_expression', 'look_at',
+                              'center_head', 'get_head_pose', 'get_visual_context'}
+        poses = tools['look_at']['parameters']['properties']
+        for key, low, high in [('yaw_degrees', -40, 40), ('pitch_degrees', 10, 60)]:
+            assert poses[key]['minimum'] == low and poses[key]['maximum'] == high
+        gestures = tools['set_expression']['parameters']['properties']['gesture']['enum']
+        assert {'nod', 'shake', 'listen_nod', 'micro_nod', 'none'} <= set(gestures)
+        assert len(body) < 16384
+        return json.dumps(ANSWER).encode()
+
+    def paired(stream, channel, kind):
+        sid = exchange(stream, channel, kind, create, social=True)
+        assert channel.alpha_vision
+        return sid
+
+    monkeypatch.setattr(broker, 'exchange', paired)
+    session = broker.alpha_motion_session()
+    reply = hybrid_check.via_pairing(json.dumps(dict(session=session, transport=TRANSPORT)).encode())
+    assert json.loads(reply)['session'] == {'id': 's'}
+
+
+@pytest.mark.parametrize('change', ['photo', 'yaw', 'marker'])
+def test_alpha_motion_rejects_changed_scope(change):
+    session = broker.alpha_motion_session()
+    tools = session['delegation']['responses']['tools']
+    if change == 'photo':
+        tools.append(dict(name='capture_photo', type='function'))
+    elif change == 'yaw':
+        look = next(t for t in tools if t['name'] == 'look_at')
+        look['parameters']['properties']['yaw_degrees']['maximum'] = 90
+    else:
+        session['instructions'] = broker.ALPHA_VISION
+    with pytest.raises(ValueError):
+        broker.checked_offer(json.dumps(dict(session=session, transport=TRANSPORT)))

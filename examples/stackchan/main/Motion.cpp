@@ -9,7 +9,11 @@
 #include "Lights.hpp"
 #include "MotionPolicy.hpp"
 #include "ExpressionTool.hpp"
+#ifdef STACKCHAN_ALPHA
+#include "motor_bus.hpp"
+#else
 #include "bsp/m5stack_core_s3.h"
+#endif
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -54,7 +58,11 @@ bool transact(uint8_t id, uint8_t instruction, const uint8_t *params,
       packet(id, instruction, params, params_size, request, sizeof(request));
   if (!n || data_size > 8)
     return false;
-  uart_flush_input(UART);
+  const int64_t began = esp_timer_get_time();
+  if (uart_flush_input(UART) != ESP_OK) {
+    ESP_LOGW(TAG, "Servo RX flush failed id=%u", id);
+    return false;
+  }
   // The validated servo ACK confirms transmission. Waiting separately for
   // TX_DONE is unnecessary and introduces another scheduler-sensitive wait.
   if (uart_write_bytes(UART, request, n) != int(n)) {
@@ -69,9 +77,11 @@ bool transact(uint8_t id, uint8_t instruction, const uint8_t *params,
   if (!response(reply, used, id, data_size)) {
     ESP_LOGW(TAG,
              "Servo reply rejected id=%u instruction=%u bytes=%u expected=%u "
-             "length=%u status=%u",
+             "length=%u status=%u reg=%u elapsed_us=%lld",
              id, instruction, unsigned(used), unsigned(data_size + 6),
-             used > 3 ? reply[3] : 0, used > 4 ? reply[4] : 0);
+             used > 3 ? reply[3] : 0, used > 4 ? reply[4] : 0,
+             params_size ? unsigned(params[0]) : 0u,
+             static_cast<long long>(esp_timer_get_time() - began));
     return false;
   }
   if (data_size)
@@ -115,11 +125,19 @@ bool release(bool fault) {
     bool off = power(false);
     if (!off) {
       // Independent head-side switch if the base expander does not respond.
+#ifdef STACKCHAN_ALPHA
+      off = alpha_motor::supply(false);
+#else
       auto *io = bsp_io_expander_init();
       off = io &&
             esp_io_expander_set_level(io, IO_EXPANDER_PIN_NUM_1, 0) == ESP_OK;
+#endif
     }
     ready = false;
+#ifdef STACKCHAN_ALPHA
+    face::gestures_enabled = false;
+    face::nod_ticket.cancel();
+#endif
     if (off)
       ESP_LOGW(TAG,
                "Motor power disabled; reboot required before more movement");
@@ -143,6 +161,8 @@ void report(char *out, size_t cap, const Feedback &yaw, const Feedback &pitch) {
       yaw.temperature, pitch.temperature, yaw.load, pitch.load);
 }
 } // namespace
+bool motor_ready() { return ready.load(); }
+
 void cancel_motion() {
   face::nod_ticket.cancel();
   ++cancel_epoch;
@@ -159,7 +179,12 @@ void init() {
   device.dev_addr_length = I2C_ADDR_BIT_LEN_7;
   device.device_address = 0x6f;
   device.scl_speed_hz = 100000;
-  if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &device, &expander) !=
+#ifdef STACKCHAN_ALPHA
+  auto bus = hal_bridge::board_get_i2c_bus();
+#else
+  auto bus = bsp_i2c_get_handle();
+#endif
+  if (i2c_master_bus_add_device(bus, &device, &expander) !=
       ESP_OK)
     return;
   uint8_t version = 0;
@@ -173,6 +198,9 @@ void init() {
     ESP_LOGW(TAG, "StackChan base not detected; voice/camera remain available");
     return;
   }
+#ifdef STACKCHAN_ALPHA
+  if (!alpha_motor::supply(true)) {
+#else
   // The CoreS3 BSP resets AW9523 outputs, including the 5 V boost and
   // M-Bus supply that power the base. Enable boost before BUS_OUT_EN, while
   // the base's separate VM switch is still off. Use the BSP's cached handle
@@ -184,6 +212,7 @@ void init() {
                               IO_EXPANDER_OUTPUT) != ESP_OK ||
       esp_io_expander_set_level(head_io, IO_EXPANDER_PIN_NUM_15, 1) != ESP_OK ||
       esp_io_expander_set_level(head_io, IO_EXPANDER_PIN_NUM_1, 1) != ESP_OK) {
+#endif
     ESP_LOGE(TAG, "Cannot enable base 5 V supply");
     return;
   }
@@ -368,7 +397,14 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     return ESP_ERR_INVALID_ARG;
   }
 #ifdef STACKCHAN_HYBRID
-  if (!query && !hybrid::motion_allowed(face::chat_active, face::gestures_enabled)) {
+  const auto permitted = [&] {
+#ifdef STACKCHAN_ALPHA
+    return face::gestures_enabled.allows(face::chat_active, follow != nullptr);
+#else
+    return hybrid::motion_allowed(face::chat_active, face::gestures_enabled);
+#endif
+  };
+  if (!query && !permitted()) {
     snprintf(out, cap, "actions_disabled or conversation inactive");
     return ESP_ERR_INVALID_STATE;
   }
@@ -382,7 +418,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   } unlock;
   auto stopped = [&] {
 #ifdef STACKCHAN_HYBRID
-    if (!query && !hybrid::motion_allowed(face::chat_active, face::gestures_enabled))
+    if (!query && !permitted())
       return true;
 #endif
     return cancelled(context) || cancel_epoch.load() != epoch ||
@@ -475,6 +511,11 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   bool ok = !stopped() && position(1, start_y) && !stopped() &&
             position(2, start_p) && !stopped() && torque(1, true) &&
             !stopped() && torque(2, true);
+#ifdef STACKCHAN_ALPHA
+  const bool skip_stationary = follow != nullptr;
+#else
+  constexpr bool skip_stationary = false;
+#endif
   const int64_t began = esp_timer_get_time();
   for (unsigned i = 0; ok && !stopped() && i < path.count; ++i) {
     const int end_y = path.points[i].yaw, end_p = path.points[i].pitch;
@@ -483,12 +524,16 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     unsigned cycle = 0;
     while (ok && !stopped()) {
       unsigned elapsed = unsigned((esp_timer_get_time() - segment_start) / 1000);
-      ok = position(1, interpolate(start_y, end_y, elapsed, duration)) &&
+      // Follow already set both positions before enabling torque. Avoid
+      // re-sending a stationary axis every tick. Keep both feedback checks.
+      ok = ((skip_stationary && start_y == end_y) ||
+            position(1, interpolate(start_y, end_y, elapsed, duration))) &&
            !stopped() &&
-           position(2, interpolate(start_p, end_p, elapsed, duration));
+           ((skip_stationary && start_p == end_p) ||
+            position(2, interpolate(start_p, end_p, elapsed, duration)));
       if (++cycle % 5 == 0)
         ok = ok && !stopped() && measured(yaw, pitch);
-      if (elapsed >= duration)
+      if (!ok || elapsed >= duration)
         break;
       vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -613,6 +658,12 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
       if (enabled) face::gestures_enabled = false;
 #endif
       tracking::enable(enabled);
+#ifdef STACKCHAN_ALPHA
+      if (tracking::enabled.load() != enabled) {
+        snprintf(out, cap, "Tracking change not confirmed.");
+        return ESP_ERR_INVALID_STATE;
+      }
+#endif
     }
     snprintf(out, cap, "{\"actions_enabled\":%s,\"tracking_enabled\":%s}",
              face::gestures_enabled.load() ? "true" : "false",
@@ -653,8 +704,27 @@ void tracking::listen_nod(unsigned id) {
 #endif
 esp_err_t tracking::move(Offset step, bool (*cancelled)(void *), void *context) {
   char result[256]{};
-  return perform(&step, "local_follow", "{}", result, sizeof(result), cancelled,
-                 context);
+  const auto status = perform(&step, "local_follow", "{}", result, sizeof(result),
+                              cancelled, context);
+#ifdef STACKCHAN_HYBRID
+  auto reason = FollowResult::Fault;
+  if (status == ESP_OK) {
+    ++follow_steps;
+    reason = FollowResult::Settled;
+  } else if (status == ESP_ERR_NOT_SUPPORTED) {
+    reason = FollowResult::Boundary;
+  } else if (!strcmp(result, "controller_busy")) {
+    reason = FollowResult::Busy;
+  } else if (strstr(result, "startup envelope")) {
+    reason = FollowResult::UnsafePose;
+  } else if (strstr(result, "cancelled") || strstr(result, "actions_disabled")) {
+    reason = FollowResult::Interrupted;
+  }
+  follow_result = reason;
+  follow_last_ms = uint32_t(esp_timer_get_time() / 1000);
+  ++follow_attempts;
+#endif
+  return status;
 }
 #endif
 

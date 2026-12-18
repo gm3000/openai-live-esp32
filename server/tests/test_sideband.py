@@ -159,3 +159,33 @@ def test_clock_once_per_minute_without_vision(monkeypatch):
     budget.parked.pump(Socket())
     assert len(sent)==3 and all(t in msg['content'] for t,msg in zip(('23:59','00:00','00:01'),sent))
     assert all(s['type']=='session.thinking.append' for s in sent)
+
+
+def test_switch_reports_follow_heartbeat_and_camera_without_controlling_robot(monkeypatch):
+    monkeypatch.setattr(sideband.threading.Thread, 'start', lambda _: None)
+    ticks = [10.]
+    monkeypatch.setattr(sideband.time, 'monotonic', lambda: ticks[0])
+    monkeypatch.setattr(sideband, 'get_local_time', lambda: '09:00')
+    budget = sideband.Budget(clock=True, contextual=True)
+    budget.heartbeat('test', dict(peer=1, tracking=0, actions=0))
+    observer = budget.parked
+    updates = iter([(0,0), (1,0), (1,1), (1,1), (2,1), (0,0)])
+    sent = []
+
+    class Socket:
+        def send(self, message):
+            sent.append(json.loads(message))
+
+        def recv(self, timeout):
+            ticks[0] += 1.1
+            values = next(updates, None)
+            if values is None:
+                return json.dumps(dict(type='session.closed'))
+            budget.report_switches(dict(peer=1, tracking=values[0], actions=values[1]))
+            raise TimeoutError
+
+    observer.pump(Socket())
+    assert len(sent) == 4
+    for event, pair in zip(sent, [(0,0), (1,0), (1,1), (0,0)]):
+        assert event['type'] == 'session.thinking.append'
+        assert 'SWITCHES tracking=%d actions=%d' % pair in event['content']

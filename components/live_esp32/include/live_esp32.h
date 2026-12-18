@@ -77,6 +77,11 @@ typedef struct {
   /* Optional nonblocking ownership check for a server-declared tool whose output
    * and response continuation are both sent by a paired sideband client. */
   bool (*sideband_tool)(const char *name);
+  /* Optional completion observer on the tool worker. Borrowed strings expire
+   * on return. Do not block, retain payloads, or call Live APIs here.
+   * Photo details are always empty. This does not indicate cloud delivery. */
+  void (*tool_finished)(const char *call_id, const char *name, bool ok,
+                        const char *detail, uint32_t elapsed_us);
 } live_esp32_config_t;
 typedef enum {
   LIVE_STARTUP_CONTROL,

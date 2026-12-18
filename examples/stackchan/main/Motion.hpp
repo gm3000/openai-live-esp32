@@ -3,6 +3,7 @@
 #include <cstddef>
 namespace stackchan {
 void init();
+bool motor_ready();
 void cancel_motion();
 void diagnostic(const char *command);
 esp_err_t execute_tool(void *, const char *name, const char *arguments,

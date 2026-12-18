@@ -1,9 +1,31 @@
 #include "TrackingPolicy.hpp"
+#include "../tools/stackchan_alpha/follow.hpp"
+#include "../tools/stackchan_alpha/ActionPermission.hpp"
 #include <cassert>
 #include <limits>
 using namespace stackchan::tracking;
 
 int main() {
+  static_assert(alpha_motion::can_toggle(true, true, false, true));
+  static_assert(!alpha_motion::can_toggle(false, true, false, true));
+  static_assert(!alpha_motion::can_toggle(true, false, false, true));
+  static_assert(!alpha_motion::can_toggle(true, true, true, true));
+  static_assert(!alpha_motion::can_toggle(true, true, false, false));
+  alpha_motion::ActionPermission actions;
+  assert(!actions && !actions.allows(true, true));
+  actions.store(true);
+  assert(actions.allows(true, false) && actions.allows(true, true));
+  assert(!actions.manual() && !actions.allows(false, true));
+  actions.enable_manual();
+  assert(actions.manual() && actions.allows(false, true));
+  assert(!actions.allows(false, false)); // No model gesture during standby.
+  actions.store(true);
+  assert(actions.manual()); // Repeated voice ON cannot revoke a manual grant.
+  actions = false;
+  assert(!actions.manual() && !actions.allows(false, true));
+  actions.enable_manual();
+  actions.store(false);
+  assert(!actions && !actions.allows(true, true));
   Memory ram{2 * 1024 * 1024, 40 * 1024, 6144};
   assert(ram.can_load(524288));
   assert(!ram.can_load(524287));
@@ -84,12 +106,18 @@ int main() {
   assert(!target.step.moving());
   target = f.update(400, 80, 60, true);
   assert(target.step.x == 5 && target.step.y == 4);
+  auto head = alpha_vision::head_step(target.step);
+  assert(head.x == -5 && head.y == 4 && target.eyes.x > 0);
   assert(!f.update(600, 80, 60, false).found);
   assert(!f.update(800, 240, 185, true).found);
   f.update(1000, 239, 186, true);
   target = f.update(1200, 240, 185, true);
   assert(target.eyes.x < 0 && target.eyes.y > 0);
   assert(target.step.x == -5 && target.step.y == -4);
+  head = alpha_vision::head_step(target.step);
+  assert(head.x == 5 && head.y == -4 && target.eyes.x < 0);
+  assert(!alpha_vision::head_step({}).moving());
+  assert(alpha_vision::head_step({0, 4}).x == 0);
   assert(!f.update(1400, 30, 60, true).found);
   assert(!f.update(2400, 30, 60, true).found);
   assert(!f.update(2450, 320, 12, true).found);

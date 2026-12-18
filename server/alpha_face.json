@@ -1,0 +1,17 @@
+[{
+  "type": "function",
+  "name": "set_expression",
+  "description": "Display a temporary facial expression now, with no motion or sound. Use intensity 0.8 and 4000 ms by default.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "emotion": {"type":"string","enum":["Calm","Happy","Laugh","Curious","Thinking","Surprise","Sad","Shy","Confused","Sleepy","Sleep"]},
+      "intensity": {"type":"number","minimum":0,"maximum":1},
+      "duration_ms": {"type":"integer","minimum":1000,"maximum":8000},
+      "gesture": {"type":"string","enum":["none"]}
+    },
+    "required": ["emotion","intensity","duration_ms","gesture"],
+    "additionalProperties": false
+  },
+  "strict": true
+}]

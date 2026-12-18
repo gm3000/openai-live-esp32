@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+schema_path="$(cd "$(dirname "$0")/../.." && pwd)/server/alpha_motion.json"
+A=${STACKCHAN_ALPHA_HOME:-$HOME/.local/share/stackchan-alpha}
+previous="$HOME/.local/share/stackchan-v01"
+cd "$previous"
+test "$(stat -f %z factory.bin)" = 16777216
+shasum -a 256 -c factory.sha256
+cd "$A/voice"
+cmp build/partition_table/partition-table.bin "$previous/hybrid/build/partition_table/partition-table.bin"
+grep -qx 'factory,app,factory,0x10000,0x800000' partitions.csv
+grep -qx 'CONFIG_LIVE_ESP32_PLAYBACK_CORE_1=y' sdkconfig
+grep -qx '# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set' sdkconfig
+if grep -E 'nvs_flash_erase\(|^[ ]+servo_init\(\);' main/hal/hal.cpp ||
+   grep -F 'settings.SetInt(' main/hal/hal_servo.cpp ||
+   grep -E 'startXiaozhi\(' main/main.cpp; then exit 1; fi
+grep -q ' T gpt_live_run$' build/alpha.symbols
+grep -q ' T psa_aead_encrypt$' build/alpha.symbols
+grep -q ' T sc_channel$' build/alpha.symbols
+for symbol in stackchan_zh esp_video_init esp_video_deinit jpeg_enc_process _binary_icon_ai_agent_bin_start _binary_icon_indicator_left_bin_start _binary_icon_indicator_right_bin_start; do
+    grep -q " $symbol$" build/alpha.symbols
+done
+grep -q '_ZN9stackchan12execute_tool' build/alpha.symbols
+grep -q '_ZN9stackchan8tracking4move' build/alpha.symbols
+app=build/stack-chan.bin
+python3 - "$app" "$schema_path" <<'PY_END'
+import json, pathlib, sys
+schema = json.loads(pathlib.Path(sys.argv[2]).read_text())
+packed = json.dumps(schema, separators=(',', ':')).encode()
+if packed not in pathlib.Path(sys.argv[1]).read_bytes():
+    raise SystemExit("Embedded motion tools differ from server allowlist")
+PY_END
+size=$(stat -f %z "$app")
+((size > 0 && size <= 8388608))
+echo "app bytes=$size remaining=$((8388608-size))"
+shasum -a 256 "$app" "$previous/hybrid/build/stackchan_hybrid.bin"

@@ -120,3 +120,51 @@ def test_natural_state(monkeypatch):
     assert len(rows)==1
     c.activity('session.closed',3)
     assert not c.snapshot(4)['robot']
+
+
+def test_alpha_vision_text_only_stream(monkeypatch, tmp_path):
+    from camera_dashboard import Dashboard
+    import sideband
+    import time
+
+    dashboard = Dashboard()
+    monkeypatch.setattr(lan, 'dashboard', dashboard)
+    monkeypatch.setattr(sideband.Observer, 'run', lambda self: None)
+    budget = sideband.Budget(contextual=True, demand_only=True)
+    budget.alpha_vision = True
+    observer = sideband.Observer('test', budget)
+    context = observer.context
+    released = []
+    budget.attach = lambda sid: observer
+    budget.release = released.append
+    data = fixture(tmp_path)
+    info = dict(tracking=1, peer=1, busy=1)
+    payload = (b'T093'+metrics.NATURAL_FORMAT.pack(
+        *(info.get(k, 0) for k in metrics.NATURAL))).ljust(960, b'\0')
+    secret = bytes(range(32))
+    nonces = bytes(32)
+    client = lan.Channel(secret, nonces, False)
+    server = lan.Channel(secret, nonces, True)
+    a, b = socket.socketpair()
+    try:
+        with a, b:
+            worker = threading.Thread(target=lan.track_only,
+                                      args=(lan.Stream(b), server, 'test', budget), daemon=True)
+            worker.start()
+            stream = lan.Stream(a)
+            stream.send(client.pack(lan.EVENT, payload))
+            stream.send(b''.join(client.pack(lan.EVENT,p) for p in packets(data)))
+            kind, reply = client.unpack(stream.recv(2))
+            assert kind == lan.EVENT and reply[:6] == b'Gabcd\0'
+            assert dashboard.snapshot()['mode'] == 'live'
+            assert dashboard.image('/frame/1') == data
+            assert context.snapshot(time.monotonic())['robot']['tracking'] == 1
+            # An upload-authorizing frame is invalid for this session.
+            stream.send(client.pack(lan.EVENT,b'K'+packets(data)[0][1:]))
+            worker.join(2)
+            assert released == [observer] and not worker.is_alive()
+            assert dashboard.snapshot()['mode'] == 'off'
+            assert not dashboard.image('/frame/1')
+    finally:
+        server.close()
+        client.close()

@@ -6,6 +6,8 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import struct
+import time
+import tool_receipts
 
 FIELDS = """uptime_ms attenuation channel node busy peer standby speaking tx rx drops
 waits rebuffers dma_empty cpu0_pm cpu1_pm internal min_internal dma_block psram
@@ -15,6 +17,7 @@ STAGES = ('setup', 'connect', 'challenge', 'verify', 'join', 'offer', 'answer')
 FORMAT = struct.Struct('<' + 'I'*len(FIELDS))
 NATURAL = FIELDS + 'actions mood planned displayed movements'.split()
 NATURAL_FORMAT = struct.Struct('<' + 'I'*len(NATURAL))
+FOLLOW = struct.Struct('<IIII')
 LOG = logging.getLogger('stackchan.metrics')
 LOG.propagate = False
 
@@ -35,20 +38,38 @@ def record(**values):
 
 
 def receive(data, context=None, *, heartbeat=None):
-    fields, layout = (NATURAL, NATURAL_FORMAT) if data[:4] == b'T093' else (FIELDS, FORMAT)
-    if len(data) != 960 or data[:4] not in (b'T084',b'T093') or any(data[4+layout.size:]):
+    fields, layout = (NATURAL, NATURAL_FORMAT) if data[:4] in (b'T093',b'T204',b'T205') else (FIELDS, FORMAT)
+    end = 4 + layout.size
+    extra = tool_receipts.SIZE if data[:4] in (b'T204',b'T205') else 0
+    follow = data[:4] == b'T205'
+    used = end+extra+(FOLLOW.size if follow else 0)
+    if len(data) != 960 or data[:4] not in (b'T084',b'T093',b'T204',b'T205') or any(data[used:]):
         return False
+    if extra:
+        try:
+            receipts = tool_receipts.unpack(data[end:end+extra])
+        except ValueError:
+            return False
     values = dict(zip(fields, layout.unpack_from(data, 4)))
     if values['failure_stage'] >= len(STAGES) or values['attenuation'] > 127:
         return False
     values['rssi'] = -values.pop('attenuation')
     values['failure_rssi'] = -values.pop('failed_attenuation')
     values['failure_stage'] = STAGES[values['failure_stage']] if values['failures'] else None
+    if follow:
+        attempts,steps,result,at = FOLLOW.unpack_from(data,end+extra)
+        if result > 6:
+            return False
+        values.update(follow_attempts=attempts, follow_steps=steps, follow_result=result,
+                      follow_age_ms=((values['uptime_ms']-at)&0xffffffff) if attempts else None)
     if fields is NATURAL:
         if values['actions']>1 or values['mood']>=11:
             return False
         if context is not None:
             context.device(values)
+    # Keep receipt tags out of the rotating metrics log and dashboard stats.
+    if extra:
+        tool_receipts.history.device(receipts,time.monotonic())
     if heartbeat:
         heartbeat(values)
     if on_sample:

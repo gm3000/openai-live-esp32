@@ -41,6 +41,11 @@ constexpr char TAG[] = "LiveVoice";
 constexpr int RATE = 24000, SAMPLES = RATE / 50, PACKET_BYTES = 1500;
 // Preserve the decoder's original stack headroom in addition to the PCM
 // reserve.
+#ifdef CONFIG_LIVE_ESP32_PLAYBACK_CORE_1
+constexpr int PLAYBACK_CORE = 1;
+#else
+constexpr int PLAYBACK_CORE = 0;
+#endif
 constexpr uint32_t PLAYBACK_STACK = 32 * 1024 + sizeof(live_audio::Prebuffer);
 struct Packet {
   int64_t received_at_us;
@@ -154,6 +159,7 @@ void photo_worker(void *) {
         LIVE_MAX_JSON_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!job.diagnostic && tool_cancelled(&job))
       job.error = "Tool cancelled before execution.";
+    char result[live_tools::MAX_RESULT]{};
     if (job.is_photo) {
       auto *jpeg = static_cast<uint8_t *>(heap_caps_malloc(
           live_photo::MAX_JPEG_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -175,7 +181,6 @@ void photo_worker(void *) {
                              job.error, job.output, LIVE_MAX_JSON_BYTES);
       free(jpeg);
     } else {
-      char result[live_tools::MAX_RESULT]{};
       job.result = job.error     ? ESP_ERR_INVALID_ARG
                    : !job.output ? ESP_ERR_NO_MEM
                                  : config.execute_tool(config.context, job.name,
@@ -202,6 +207,9 @@ void photo_worker(void *) {
                                       job.output, LIVE_MAX_JSON_BYTES);
     }
     job.elapsed_us = esp_timer_get_time() - began;
+    if (!job.diagnostic && config.tool_finished)
+      config.tool_finished(job.call_id, job.is_photo ? "capture_photo" : job.name,
+                           job.result == ESP_OK, result, job.elapsed_us);
     ESP_LOGI(TAG, "tool=%s ok=%d jpeg_bytes=%u elapsed_us=%lu diagnostic=%d",
              job.is_photo ? "capture_photo" : job.name, job.result == ESP_OK,
              unsigned(job.jpeg_bytes), (unsigned long)job.elapsed_us,
@@ -1028,7 +1036,7 @@ bool open_audio() {
   }
   playback_done = false;
   if (xTaskCreatePinnedToCoreWithCaps(
-          playback, "live_speaker", PLAYBACK_STACK, nullptr, 7, nullptr, 0,
+          playback, "live_speaker", PLAYBACK_STACK, nullptr, 7, nullptr, PLAYBACK_CORE,
           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     playback_done = true;
     error("Speaker task allocation failed");
@@ -1439,7 +1447,7 @@ void jitter_diagnostic() {
     audio_running = true;
     playback_done = false;
     if (xTaskCreatePinnedToCoreWithCaps(
-            playback, "live_speaker", PLAYBACK_STACK, nullptr, 7, nullptr, 0,
+            playback, "live_speaker", PLAYBACK_STACK, nullptr, 7, nullptr, PLAYBACK_CORE,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
       playback_done = true;
       ok = false;

@@ -17,6 +17,7 @@ import time
 from visual_context import Scene
 import sqlite3
 import home_tools
+import tool_receipts
 from visual_prompts import DEFAULTS, updated
 
 HERE = Path(__file__).resolve().parent
@@ -72,7 +73,8 @@ class Dashboard:
     def telemetry(self, values):
         with self.lock:
             self.stats = {k: values.get(k) for k in
-                          ('rssi','peer','tracking','load','internal','psram','rebuffers','vision_ms','fallback','misses','encode_ms')}
+                          ('rssi','peer','tracking','load','internal','psram','rebuffers','vision_ms','fallback','misses','encode_ms',
+                           'locked','actions','follow_steps','follow_attempts','follow_result','follow_age_ms')}
             self.last_sample = time.monotonic()
             self.changed()
 
@@ -400,6 +402,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/':
             data = self.server.page
             mime = 'text/html; charset=utf-8'
+        elif self.path == '/tools':
+            data = json.dumps(tool_receipts.history.snapshot()).encode()
+            mime = 'application/json'
         elif self.path == '/home':
             try:
                 data = json.dumps(home_tools.snapshot()).encode()

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Interaction.hpp"
 #include "Countdown.hpp"
+#include "ToolReceipts.hpp"
 #include "MotionPolicy.hpp"
 #include "client_tools.hpp"
 #include <cassert>
@@ -11,6 +12,22 @@ int main(int argc, char **argv) {
     static_assert(!hybrid::motion_allowed(true, false));
     static_assert(!hybrid::motion_allowed(false, false));
     static_assert(hybrid::motion_allowed(true, true));
+    using Receipts = hybrid::ToolReceipts;
+    Receipts audit;
+    Receipts::Entry records[Receipts::Count]{};
+    assert(hybrid::tool_tag("call_1") == 0x970624995ebfe0a9ULL);
+    audit.add("call_1","set_expression",true,"Expression accepted. Gesture skipped: actions_disabled.",500);
+    audit.add("call_2","set_expression",true,"Silent face queued",1000);
+    audit.add("call_3","set_view",true,"VIEW requested.",100);
+    audit.add("call_4","set_expression",true,"Expression accepted.",20);
+    audit.add("call_5","countdown",false,"Invalid.",2);
+    audit.copy(records);
+    assert(records[0].status == Receipts::Skipped && records[0].elapsed_us == 500);
+    assert(records[1].status == Receipts::Queued && records[2].status == Receipts::Requested);
+    assert(records[3].status == Receipts::Accepted && records[4].status == Receipts::Failed);
+    for (int i=0;i<8;++i) audit.add("call_6","set_tracking",true,"",100);
+    audit.copy(records);
+    for (auto entry : records) assert(entry.status==Receipts::Ok);
     hybrid::Countdown timer;
     char out[128]{};
     using Timer = hybrid::Countdown;

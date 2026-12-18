@@ -1,7 +1,5 @@
-"""Switch the existing Mac mini LaunchAgent between v0203 and v02031 when idle."""
+"""Switch the existing Mac mini LaunchAgent between v100a51 and v100a6 when idle."""
 import argparse
-from datetime import datetime
-import json
 import os
 from pathlib import Path
 import plistlib
@@ -21,11 +19,11 @@ def load(raw):
     subprocess.run(['launchctl','bootstrap',DOMAIN,str(PLIST)],check=True)
 
 
-def activate(rollback):
+def activate(rollback, serial_idle=False):
     os.umask(0o077)
     before = PLIST.read_bytes()
     config = plistlib.loads(before)
-    old, new = ROOT/'v0203', ROOT/'v02031'
+    old, new = ROOT/'v100a51', ROOT/'v100a6'
     if rollback:
         old, new = new, old
     if config['WorkingDirectory'] == str(new):
@@ -38,11 +36,9 @@ def activate(rollback):
     args = [arg.replace(str(old),str(new)) for arg in config['ProgramArguments'] if arg != '--console']
     config['ProgramArguments'] = [*args,'--console']
     (new/'previous.plist').write_bytes(before)
-    last = next(json.loads(l) for l in reversed((old/'metrics.jsonl').read_text().splitlines())
-                if '"sample"' in l)
-    if not 0 <= time.time()-datetime.fromisoformat(last['time']).timestamp() < 23 or any(
-            last[k] for k in ('busy','peer','tracking','actions')):
-        raise RuntimeError('Need a fresh idle heartbeat')
+    # Alpha 4 and 5 report idle state only over the board USB console.
+    if not serial_idle:
+        raise RuntimeError('Check USB busy=0 peer=0 before using --serial-idle')
     subprocess.run(['launchctl','bootout',DOMAIN,str(PLIST)],check=True)
     try:
         load(plistlib.dumps(config))
@@ -66,4 +62,6 @@ def activate(rollback):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--rollback',action='store_true')
-    activate(parser.parse_args().rollback)
+    parser.add_argument('--serial-idle', action='store_true')
+    args = parser.parse_args()
+    activate(args.rollback, args.serial_idle)

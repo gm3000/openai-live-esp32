@@ -10,6 +10,7 @@ import time
 from websockets.sync.client import connect
 
 import host
+import tool_receipts
 from broker import get_local_time
 import keyframes
 from visual_context import Lookup
@@ -45,15 +46,23 @@ class Presence:
 
 class Budget:
     """Shared across tracking reconnects within one paired call."""
-    def __init__(self, gestures=False, multimodal=False, contextual=False, clock=False):
+    def __init__(self, gestures=False, multimodal=False, contextual=False, clock=False, demand_only=False):
         self.limit = keyframes.Limit()
+        self.demand_only = demand_only
         self.clock = clock
         self.contextual = contextual
         self.multimodal = multimodal
         self.gestures = gestures
         self.used = False
         self.parked = None
+        self.switches = None
         self.lock = threading.Lock()
+
+    def report_switches(self, values):
+        # The same paired call can alternate between metrics and camera sockets.
+        tracking, actions = values.get("tracking"), values.get("actions")
+        if values.get("peer") and tracking in (0,1) and actions in (0,1):
+            self.switches = (time.monotonic(), tracking, actions)
 
     def heartbeat(self, sid, values):
         # While the paired call has no vision stream, reuse one event socket.
@@ -62,6 +71,7 @@ class Budget:
         if not values.get('peer'):
             self.discard()
             return
+        self.report_switches(values)
         with self.lock:
             if self.parked and self.parked.worker.is_alive() and not self.parked.stop.is_set():
                 return
@@ -133,7 +143,10 @@ class ReturnWindow:
 class Observer:
     def __init__(self, sid, budget=None):
         self.budget = budget
+        self.demand_only = bool(budget and budget.demand_only)
         self.lookup = Lookup()
+        if self.demand_only:
+            self.lookup.details = self.visual_details
         self.hint = self.progress = None
         self.frames = keyframes.Keyframes(budget.limit if budget else keyframes.Limit())
         self.context = Conversation() if budget and budget.contextual else None
@@ -195,6 +208,19 @@ class Observer:
             else:
                 self.objects.step(frame,now,moving=self.change.displaced)
 
+    def visual_details(self, now):
+        # Local orientation and gestures accompany a requested result only.
+        state = self.context.snapshot(now)
+        details = {}
+        with self.view_lock:
+            if self.spatial:
+                position = self.spatial.describe(now, state['faces'], current=True)
+                if position:
+                    details['position'] = position
+        if state['recent']:
+            details['recent_cues'] = state['recent'][-4:]
+        return details
+
     def view_note(self, now):
         with self.view_lock:
             if self.spatial is None or self.paused.is_set():
@@ -223,7 +249,7 @@ class Observer:
                       (int(bool(self.spatial.position) and state['faces']==1), int(bool(label)),
                        self.objects.samples, self.objects.errors, self.objects.late, self.objects.hits, int(key[3]),
                        {'左侧':-1,'中间':0,'右侧':1}.get((self.spatial.position or '')[:2],9)),flush=True)
-                return '用户还在提问，请静默等待说完。'+text
+                return '镜头位置参考，仅用于视觉问题。'+text
 
     def reset_view(self):
         with self.view_lock:
@@ -276,7 +302,7 @@ class Observer:
         self.resume_until = time.monotonic()+5
         self.hint = self.progress = None
         self.lookup.source = None
-        self.lookup.reset()
+        self.lookup.detach()
         self.reset_view()
         self.context.clear()
         self.latest = deque(maxlen=1)
@@ -316,8 +342,9 @@ class Observer:
                 calls.reset()
 
     def _pump(self, ws, calls):
+        journal = tool_receipts.Turn()
         pending = {}
-        last_clock = None
+        last_clock = last_switches = None
         clock_check = 0
         last = float('-inf')
         quiet_since = time.monotonic()
@@ -331,6 +358,7 @@ class Observer:
         announced = None
         reply = None
         visual_sent = None
+        visual_turn = False
         hint_turn = hint_key = None
         reattached = self.attached_before
         self.attached_before = True
@@ -344,6 +372,11 @@ class Observer:
                         ws.send(command)
                     print('Host tool output sent', flush=True)
                     backend_busy = True
+            if calls and not paused and not self.stop.is_set():
+                note = journal.notice(now)
+                if note:
+                    ws.send(json.dumps(dict(type='session.thinking.append',
+                        event_id='receipt_'+secrets.token_hex(8), delegation_id=None,content=note)))
             if generation != self.generation:
                 generation = self.generation
                 pending.clear()
@@ -356,20 +389,26 @@ class Observer:
             if self.budget and self.budget.clock and not paused and now >= clock_check:
                 clock_check = now + 1
                 stamp = get_local_time()
-                if stamp != last_clock:
+                sample = self.budget.switches
+                switches = sample[1:] if sample and now - sample[0] < 7 else None
+                if stamp != last_clock or (switches and switches != last_switches):
                     key = 'clock_'+secrets.token_hex(8)
                     notice = ''
                     if reattached:
                         notice = ('家庭工具通道刚恢复。如仍在等待刚才的清单或记忆结果，'
                                   '只说明上次结果未确认，不重试。没有未答问题则保持安静。')
                         reattached = False
+                    if switches:
+                        notice += (' SWITCHES tracking=%d actions=%d。仅状态，不发声、不调用工具。' % switches)
+                        last_switches = switches
                     ws.send(json.dumps(dict(type='session.thinking.append', event_id=key,
                         delegation_id=None, content='HOST_CLOCK 当前'+stamp+'。仅供查询，不主动播报。'+notice)))
                     pending[key] = now
                     last_clock = stamp
+            home_busy = calls and calls.suppress_observations(now)
             self.frames.expire(now)
-            hint = self.hint
-            if hint and hint_turn and self.context and not paused and not self.resume_until:
+            hint = None if self.demand_only else self.hint
+            if hint and hint_turn and self.context and not home_busy and not paused and not self.resume_until:
                 state = self.context.snapshot(now)
                 if (self.frames.active or state['turn'] != hint_turn or state['phase'] != 'input'):
                     hint_turn = None
@@ -453,12 +492,12 @@ class Observer:
                 history.clear()
             # A short question can finish before the next transcript delta.
             # Permit a newly confirmed object to update the ongoing input only.
-            if (not self.frames.active and not input_tick and not paused and self.context and not (signal or combined or social)
+            if (not self.demand_only and not self.frames.active and not input_tick and not paused and self.context and not (signal or combined or social)
                     and self.context.snapshot(now)['phase'] == 'input'):
                 with self.view_lock:
                     label = self.objects.current(now) if self.objects else None
                     input_tick = bool(label and (not self.last_view or self.last_view[0][2] != label))
-            if input_tick and not paused and self.context and not (signal or combined or social):
+            if not self.demand_only and input_tick and not paused and self.context and not (signal or combined or social):
                 note = self.view_note(now) if not self.frames.active else None
                 if note:
                     content = note
@@ -478,6 +517,12 @@ class Observer:
             if self.lookup.source and (backend_busy or self.lookup.ready is not None
                     or (visual_sent and now-visual_sent[0] < 5)) and not signal:
                 content = None
+            # Scene changes, apparent returns and background descriptions must
+            # never start a new reply. Preserve nod/shake outside visual Q&A.
+            if self.demand_only and (not signal or visual_turn or self.frames.active):
+                content = None
+            if home_busy:
+                content = None
             if content and not self.stop.is_set() and not self.resume_until and generation == self.generation:
                 key = ('gesture_' if signal else 'scene_' if combined else 'vision_')+secrets.token_hex(8)
                 mode = 'commentary' if social else 'thinking'
@@ -492,13 +537,20 @@ class Observer:
                     print('Sideband cues='+','.join(self.fusion.sent), flush=True)
                 print('Sideband mode='+mode+' source='+key.split('_')[0], flush=True)
                 print('Sideband sent age_ms=%d' % ((now-at)*1000), flush=True)
-            if self.context and not paused and not backend_busy and not self.resume_until and self.lookup.ready is not None:
+            if self.context and not paused and not backend_busy and self.lookup.ready is not None:
                 tracking = self.context.snapshot(now)['robot'].get('tracking')
                 delegation = self.lookup.delegation
-                commands = self.lookup.take(now, tracking and not self.frames.active)
-                if commands and not self.stop.is_set() and not self.resume_until:
+                commands = self.lookup.take(now, tracking and not self.resume_until and not self.frames.active)
+                if commands and not self.stop.is_set():
+                    result = json.loads(commands[0])['item']
+                    if self.resume_until or generation != self.generation:
+                        commands = Lookup.commands(result['call_id'], dict(
+                            error='inactive', message='这次画面连接中断了。请简短告诉用户，勿重试。'))
+                        result = json.loads(commands[0])['item']
                     ws.send(commands[0])
                     ws.send(commands[1])
+                    tool_receipts.history.finish(result['call_id'],
+                        '失败' if 'error' in json.loads(result['output']) else '完成',time.monotonic())
                     backend_busy = True
                     visual_sent = (time.monotonic(), delegation, None)
                     print('Local visual tool completed', flush=True)
@@ -515,6 +567,7 @@ class Observer:
                         if not self.stop.is_set() and not self.resume_until and self.frames.valid(grant):
                             ws.send(first)
                             ws.send(run)
+                            tool_receipts.history.finish(call_id,'已发送',time.monotonic())
                             backend_busy = True
                             print('VIEW sent count=%d' % self.budget.limit.count,flush=True)
                         del first
@@ -526,6 +579,7 @@ class Observer:
                 ws.send(first)
                 ws.send(run)
                 backend_busy = True
+                tool_receipts.history.finish(failure[2],'失败',time.monotonic())
                 print('VIEW failure notice sent reason='+failure[1],flush=True)
             try:
                 raw = ws.recv(timeout=.025 if self.motion else .08)
@@ -543,9 +597,30 @@ class Observer:
                 continue
             event = json.loads(raw)
             kind = event.get('type')
+            journal.event(event, time.monotonic())
+            if kind=='session.input_transcript.delta' and event.get('delta','').strip():
+                visual_turn = False
+            if kind == 'response.event':
+                sub = event.get('event', {})
+                if sub.get('type') == 'response.output_item.done':
+                    item = sub.get('item', {})
+                    if item.get('type') == 'function_call' and item.get('name') in ('get_visual_context','get_current_view','capture_photo'):
+                        visual_turn = True
+                    if item.get('type') == 'function_call' and item.get('name') in ('set_tracking','set_actions'):
+                        print('Device switch requested', item['name'], flush=True)
             # Household tools work with the camera off, even on a parked socket.
             if calls and not self.stop.is_set():
                 calls.event(event, time.monotonic())
+            if self.resume_until and self.context and not paused:
+                if kind == 'session.input_transcript.delta' and event.get('delta','').strip():
+                    self.lookup.reset(time.monotonic())
+                    self.lookup.detach()
+                elif kind in ('session.delegation.created', 'response.event'):
+                    self.lookup.event(time.monotonic(), event)
+                    if self.lookup.ready is not None:
+                        backend_busy = False
+                elif kind == 'error':
+                    self.lookup.reset()
             if self.resume_until and kind not in ('session.paused','session.resumed','session.closed',
                                                  'session.thinking.appended'):
                 continue

@@ -1,3 +1,4 @@
+#include "FaceDrawing.hpp"
 #include "FaceView.hpp"
 #ifdef STACKCHAN_HYBRID
 #include "HybridPolicy.hpp"
@@ -21,8 +22,8 @@ namespace stackchan::face {
 namespace {
 constexpr unsigned warm_white = 0xffe5ca;
 constexpr unsigned wifi_green = 0x29d9b5;
-constexpr int cheek_opacity = 220;
-lv_obj_t *panel, *touch, *eyes[2], *cheeks[2], *mouth, *tongue, *smile;
+FaceDrawing drawing;
+lv_obj_t *panel, *touch;
 #ifdef STACKCHAN_HYBRID
 lv_obj_t *view_indicator, *clock_panel, *features;
 hybrid::Countdown::Display timer_state{};
@@ -64,7 +65,7 @@ void draw_clock(lv_event_t *event) {
 }
 
 #endif
-lv_obj_t *subtitle, *badge, *session_icon, *tracking_icon, *dots[3];
+lv_obj_t *subtitle, *badge, *session_icon, *tracking_icon;
 uint32_t live_since;
 bool live_visible, starting_live, lost_live;
 AgentIcon session_state = AgentIcon::Ready;
@@ -109,10 +110,8 @@ void update_battery() {
   lv_obj_set_hidden(fill, b.percent <= 0);
 }
 bool turning_off;
-lv_obj_t *arches[2], *tear, *mark, *round_lip;
 bool preview, busy, held, resting;
 uint32_t preview_start, rest_start;
-Mood shown = Mood::Calm;
 bool active, connecting, standby, tool, full, visible, was_final;
 uint32_t ended_at, last_revision;
 bool ended_notice;
@@ -355,7 +354,6 @@ void frame(lv_timer_t *) {
   blend.step(now, target, directed ? model.strength(now) : 0, live_face);
   const Mood mood = live_face ? (blend.amount ? blend.mood : Mood::Calm) : target;
   const unsigned strength = live_face ? blend.amount : 100;
-  const auto mix = [strength](int rest, int goal) { return Blend::mix(rest, goal, strength); };
   lighting.store(unsigned(mood) | (preview ? preview_bit : 0) |
                      (live_face && strength ? (strength + 1) << 9 : 0),
                  std::memory_order_relaxed);
@@ -379,36 +377,6 @@ void frame(lv_timer_t *) {
     return;
   }
 #endif
-  const bool thinking = mood == Mood::Thinking || connecting;
-  const bool joy = mood == Mood::Happy || mood == Mood::Laugh;
-  const bool shy = mood == Mood::Shy, sad = mood == Mood::Sad;
-  const bool curious = mood == Mood::Curious, confused = mood == Mood::Confused;
-  const bool asleep = mood == Mood::Sleep, sleepy = mood == Mood::Sleepy;
-  const bool surprise = mood == Mood::Surprise;
-  static unsigned last_strength = 100;
-  const bool changed = shown != mood;
-  if (changed || strength != last_strength) {
-    last_strength = strength;
-    for (auto *cheek : cheeks) {
-      const int opacity = shy || joy ? 255 : sad || asleep ? 65 : cheek_opacity;
-      lv_obj_set_style_bg_opa(cheek, mix(cheek_opacity, opacity), 0);
-      lv_obj_set_width(cheek, mix(32, shy ? 44 : 32));
-    }
-    lv_obj_set_style_text_opa(mark, strength * 255 / 100, 0);
-    lv_obj_set_style_bg_opa(tear, strength * 255 / 100, 0);
-    const int arc = mix(35, sad ? 35 : joy ? 17 : 35);
-    lv_arc_set_bg_angles(smile, sad ? 215 : arc, sad ? 325 : 180 - arc);
-  }
-  if (changed) {
-    shown = mood;
-    ESP_LOGI("Face", "expression=%s preview=%d", palette[unsigned(mood)].name, preview);
-    lv_label_set_text(mark, confused ? "?" : surprise ? "!" : asleep ? "z Z" :
-                            sleepy ? "z" : curious ? "?" : "");
-    lv_obj_set_style_text_color(mark, lv_color_hex(asleep ? 0xbba5ff : palette[unsigned(mood)].rgb), 0);
-  }
-  const int extra = drawer.offset * 27 / 64;
-  lv_obj_set_y(mark, 27 + extra);
-  const int bob = extra + int(std::lround(2 * std::sin((now % 4200) * 0.001496)));
   const bool following = tracking::enabled && tracking::locked && !preview;
   const auto gaze = tracking::eyes();
   static int dx = 0, dy = 0;
@@ -420,66 +388,8 @@ void frame(lv_timer_t *) {
                                       following ? gaze.y : anim.lift}, focus);
   dx += std::clamp(aim.x - dx, -speed, speed);
   dy += std::clamp(aim.y - dy, -speed, speed);
-  const int lift = direction == Gaze::Auto ? mix(dy, thinking ? -8 : shy || sad ? 6 : dy) : dy;
-  const auto arch = smile_eyes(mood, strength, anim.openness);
-  static SmileEyes previous_arch{};
-  for (int i = 0; i < 2; ++i) {
-    const int x = (i ? 223 : 97) + dx + mix(0, shy ? -7 : 0);
-    const int y = 72 + bob + lift + mix(0, confused ? (i ? -9 : 6) : 0);
-    const int span = asleep ? 0 : sleepy ? 7 : shy ? 12 : sad ? 18 :
-                     surprise ? 47 : curious ? (i ? 43 : 22) :
-                     confused ? (i ? 16 : 32) : standby ? 27 : 37;
-    const int height = 4 + mix(37, joy ? 10 : span) * anim.openness / 100;
-    const int width = mix(26, surprise ? 39 : asleep || sleepy ? 34 : 26);
-    if (arch.opacity != previous_arch.opacity) {
-      lv_obj_set_style_bg_opa(eyes[i], 255 - arch.opacity, 0);
-      lv_obj_set_style_arc_opa(arches[i], arch.opacity, LV_PART_MAIN);
-    }
-    if (arch.opacity && arch.half_angle != previous_arch.half_angle)
-      lv_arc_set_bg_angles(arches[i], 270 - arch.half_angle, 270 + arch.half_angle);
-    if (arch.opacity && arch.stroke != previous_arch.stroke)
-      lv_obj_set_style_arc_width(arches[i], arch.stroke, LV_PART_MAIN);
-    show(eyes[i], arch.opacity < 255);
-    show(arches[i], arch.opacity > 0);
-    lv_obj_set_pos(arches[i], x - 21, y - 10);
-    lv_obj_set_size(eyes[i], width, height);
-    lv_obj_set_pos(eyes[i], x - width / 2, y - height / 2);
-    lv_obj_set_pos(cheeks[i], x - mix(16, shy ? 22 : 16) + (i ? 14 : -14), 103 + bob);
-  }
-  previous_arch = arch;
-  show(tear, sad && strength > 35);
-  if (sad)
-    lv_obj_set_pos(tear, 229 + dx, 88 + bob + (now % 1300) / 100);
-  const int gap = anim.mouth;
-  // A static open mouth must not mask pauses in the speech animation.
-  static bool spoke = false;
-  if (changed || preview)
-    spoke = false;
-  if (gap || anim.mode == Mode::Speaking)
-    spoke = true;
-  const bool round = !spoke && strength >= 30 && (surprise || curious || confused || mood == Mood::Laugh);
-  show(round_lip, round);
-  if (round) {
-    const int size = mix(6, surprise ? 23 : mood == Mood::Laugh ? 29 : 12);
-    lv_obj_set_size(round_lip, mood == Mood::Laugh ? 46 : size, size);
-    lv_obj_set_pos(round_lip, mood == Mood::Laugh ? 137 : 160 - size / 2,
-                   112 + bob - size / 2);
-  }
-  show(smile, !gap && !round);
-  show(mouth, gap);
-  if (gap) {
-    const int widen = joy ? mix(0, 10) : 0;
-    lv_obj_set_size(mouth, 30 + gap / 2 + widen, 7 + gap);
-    lv_obj_set_pos(mouth, 145 - gap / 4 - widen / 2, 106 + bob - gap / 3);
-    lv_obj_set_pos(tongue, 6 + gap / 4 + widen / 2, gap);
-  } else {
-    lv_obj_set_pos(smile, 137, (sad ? 106 : 75) + bob);
-  }
-  for (int i = 0; i < 3; ++i) {
-    show(dots[i], thinking && strength >= 30);
-    if (thinking)
-      lv_obj_set_pos(dots[i], 253 + 11 * i, 38 + extra - ((now / 200) % 3 == unsigned(i) ? 5 : 0));
-  }
+  const bool changed = drawing.draw(anim, mood, strength, now, dx, dy, direction,
+                                    drawer.offset * 27 / 64, connecting, standby, preview);
   if (preview) {
     if (changed || !*lv_label_get_text(badge)) {
       lv_label_set_text(badge, palette[unsigned(mood)].name);
@@ -548,31 +458,10 @@ void init(lv_obj_t *screen, const lv_font_t *font) {
   lv_obj_set_style_radius(fill, 1, 0);
   update_battery();
   subtitle = label(151, font);
-  for (auto &eye : eyes)
-    eye = box(panel, 26, 41, warm_white);
-  for (auto &cheek : cheeks) {
-    cheek = box(panel, 32, 9, 0xff426e);
-    lv_obj_set_style_bg_opa(cheek, cheek_opacity, 0);
-  }
-  for (auto &dot : dots)
-    dot = box(panel, 6, 6, 0xc2adff);
-  mouth = box(panel, 32, 16, 0xff92a3);
-  lv_obj_set_style_clip_corner(mouth, true, 0);
-  tongue = box(mouth, 18, 10, 0xffced2);
-  smile = arc(46, 5, 35, 145);
-  for (auto &eye : arches)
-    eye = arc(42, 7, 212, 328);
-  tear = box(panel, 7, 13, 0x75beff);
-  round_lip = box(panel, 20, 20, 0xff92a3);
-  mark = lv_label_create(panel);
-  lv_obj_set_style_text_font(mark, &live_font_22, 0);
-  lv_obj_set_pos(mark, 265, 27);
-  lv_label_set_text(mark, "");
+  drawing.init(panel, &live_font_22);
 #ifdef STACKCHAN_HYBRID
   features = box(panel,320,240,0,false);
-  for (auto *part : {eyes[0],eyes[1],cheeks[0],cheeks[1],dots[0],dots[1],dots[2],
-                     mouth,smile,arches[0],arches[1],tear,round_lip,mark})
-    lv_obj_set_parent(part,features);
+  drawing.group(features);
   clock_panel = box(panel,320,104,0,false);
   lv_obj_add_event_cb(clock_panel, draw_clock, LV_EVENT_DRAW_MAIN, nullptr);
   show(clock_panel,false);

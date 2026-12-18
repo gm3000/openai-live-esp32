@@ -19,6 +19,10 @@ struct Pause {
 void init();
 void yield_head();
 #ifdef STACKCHAN_HYBRID
+// Independent of explicit gestures. Report follow attempts without sending coordinates.
+enum class FollowResult : uint32_t { None, Settled, Boundary, Busy, UnsafePose, Interrupted, Fault };
+inline std::atomic<uint32_t> follow_attempts{}, follow_steps{}, follow_last_ms{};
+inline std::atomic<FollowResult> follow_result{FollowResult::None};
 void listen_nod(unsigned id);
 #endif
 void enable(bool on);

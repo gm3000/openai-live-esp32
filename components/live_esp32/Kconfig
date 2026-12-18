@@ -4,3 +4,8 @@ config LIVE_ESP32_HTTPS_PRECONNECT
     select ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT
     help
         Enable the transport adapter used by the SDK's opt-in TLS preconnection.
+
+config LIVE_ESP32_PLAYBACK_CORE_1
+    bool "Schedule Opus playback on CPU1"
+    depends on !FREERTOS_UNICORE
+    default n

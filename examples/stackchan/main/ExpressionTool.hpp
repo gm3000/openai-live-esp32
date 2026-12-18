@@ -1,6 +1,9 @@
 #pragma once
 #include "Emotion.hpp"
 #include "MotionPolicy.hpp"
+#ifdef STACKCHAN_ALPHA
+#include "ActionPermission.hpp"
+#endif
 
 namespace stackchan::face {
 enum class Gesture { None, Nod, Shake, Bow, Left, Right, Ponder, Lift, MicroNod, LookBackLeft, LookBackRight, ListenNext, ListenNod };
@@ -111,7 +114,11 @@ inline bool parse_expression(const char *json, Expression &out) {
 // Single-producer mailbox. Keep LVGL calls on the display task.
 inline std::atomic<unsigned> pending{0};
 inline std::atomic<unsigned> planned{0}, displayed{0}, movements{0};
+#ifdef STACKCHAN_ALPHA
+inline alpha_motion::ActionPermission gestures_enabled;
+#else
 inline std::atomic<bool> gestures_enabled{false};
+#endif
 // A scheduled nod must have uninterrupted permission from planning to execution.
 // The GUI signals the existing tracking worker; it never operates a servo.
 struct NodTicket {

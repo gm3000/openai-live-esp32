@@ -148,7 +148,9 @@ int dtls_srtp_set_role(DtlsSrtp *d, DtlsSrtpRole role) {
      enabling media. */
   mbedtls_ssl_conf_authmode(&d->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
   mbedtls_ssl_conf_dtls_anti_replay(&d->conf, MBEDTLS_SSL_ANTI_REPLAY_ENABLED);
+#if defined(MBEDTLS_SSL_RENEGOTIATION)
   mbedtls_ssl_conf_renegotiation(&d->conf, MBEDTLS_SSL_RENEGOTIATION_DISABLED);
+#endif
   mbedtls_ssl_conf_handshake_timeout(&d->conf, 250, 2000);
   if (role == DTLS_SRTP_ROLE_SERVER)
     mbedtls_ssl_conf_dtls_cookies(&d->conf, mbedtls_ssl_cookie_write,

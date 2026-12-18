@@ -357,3 +357,23 @@ def test_model_question_takes_priority_and_fallback_stays_local():
     q.source=lambda *a:dict(observation='杯子')
     payload=json.loads(q.take(2,True)[0])['item']['output']
     assert '这边' not in payload and '左边' not in payload
+
+
+def test_detail_includes_only_fresh_same_scene_description():
+    for stamp, pixels, expected in [(9.9, A, True), (6, A, False), (9.9, B, False)]:
+        d, token, lookup = targeted('手里拿着什么？')
+        frame_at(d, token, stamp)
+        d.scene.start(1, stamp)
+        assert d.scene.finish(1, '手里拿着鼠标', stamp + .1)
+        frame_at(d, token, 10, pixels)
+        assert lookup.take(10, True) is None
+        job = d.schedule(1, 10)
+        finish(d, job, '看不清', 10.4)
+        output, _ = lookup.take(10.5, True)
+        data = json.loads(json.loads(output)['item']['output'])
+        assert data['observation'] == '看不清'
+        assert ('手里拿着鼠标' in str(data)) == expected
+        if expected:
+            assert data['scene_description'] == '手里拿着鼠标'
+            assert data['scene_age_ms'] == 600
+        assert not lookup.take(11, True)

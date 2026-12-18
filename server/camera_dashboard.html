@@ -34,8 +34,20 @@ fieldset [role=status]{color:#146950;font-size:13px}
 #house p{font-size:14px}
 #house label{margin-left:auto}
 #house fieldset{padding-bottom:12px}
+#audit .head{flex-wrap:wrap;gap:6px;padding:12px 0;border-top:1px solid #e2e9e6}
+#auditFeed{max-height:340px;overflow:auto}
+#audit table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+#audit th,#audit td{padding:10px 5px;text-align:left;border-bottom:1px solid #edf1ef}
+#audit th{position:sticky;top:0;color:#526960;background:#f4f8f6}
+#audit td:last-child,#audit th:last-child{text-align:right}
+#audit td span{display:inline-block;background:#fff2d8;color:#875316;border-radius:6px;padding:3px 7px}
+#audit td span.good{background:#def2e8;color:#116344}
+#audit td span.bad{background:#ffebe5;color:#923923}
+#audit p{font-size:13px;color:#526960;margin:12px 0}
+#audit summary small{max-width:56%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:600px){#audit table{font-size:12px}#audit th,#audit td{padding:9px 2px}#audit td span{padding:2px 4px}#audit td:nth-child(3),#audit th:nth-child(3){display:none}#audit td:nth-child(2)::after{content:attr(data-source);display:block;font-size:11px;color:#526960}}
 </style><main>
-<header><div><b>STACKCHAN　/　MAC MINI　/　0.20.3.1</b><h1>机器人控制台</h1></div><span id="status">正在连接</span></header>
+<header><div><b>STACKCHAN　/　MAC MINI　/　0.20.5</b><h1>机器人控制台</h1></div><span id="status">正在连接</span></header>
 <div class="stats">
 <div><small>视觉通道</small><strong id="mode">—</strong></div>
 <div><small>语音通话</small><strong id="call">—</strong></div>
@@ -43,6 +55,15 @@ fieldset [role=status]{color:#146950;font-size:13px}
 <div><small>视觉往返</small><strong id="rtt">—</strong></div>
 <div><small>设备剩余内存</small><strong id="mem">—</strong></div>
 </div>
+<details id="followPanel"><summary>头部跟随 <small id="followStatus">等待设备</small></summary>
+<p id="followCounts"></p><p id="followLast"></p></details>
+<details id="audit">
+<summary>工具执行记录 <small id="receiptLink">最近 40 次 · 展开查看</small></summary>
+<div class="head"><strong id="receiptTurn">等待数据</strong><small id="receiptStatus" role="status"></small></div>
+<div id="auditFeed"><table aria-label="工具执行记录"><thead><tr><th>时间</th><th>工具</th><th>执行端</th><th>结果</th><th>耗时</th></tr></thead><tbody id="receiptRows"></tbody></table></div>
+<p id="receiptEmpty">尚未收到工具调用。</p>
+<p>仅保留最近 40 次调用，服务重启后清空。设备耗时取自固件，其他耗时从观察到调用起算。10 秒未收到结果会标为超时，迟到的回执仍会更新。已接受、排队或已请求均不代表动作完成。</p>
+</details>
 <details id="personal">
 <summary>个性化 <small>名字与家庭背景 · 下次通话生效</small></summary>
 <p>家庭网络内的所有人都可以查看和修改。资料保存在 Mac mini，每次新通话都会发送给 OpenAI。留空并保存可移除对应内容。</p>
@@ -87,10 +108,47 @@ fieldset [role=status]{color:#146950;font-size:13px}
 <div class="row"><div class="head"><strong>Qwen3-VL 2B</strong><small id="qms">—</small></div><p id="q">—</p></div>
 <div class="row"><div class="head"><strong>近期画面</strong><small id="ams">—</small></div><p style="white-space:pre-line" id="a">—</p></div>
 </article></section>
-<footer><span>家庭网络内可查看 · 不保存图像 · 耗时仅含本机推理</span><span id="phase">模型空闲</span></footer>
+<footer><span>家庭网络内可查看 · 不保存图像 · 视觉耗时仅含本机推理</span><span id="phase">模型空闲</span></footer>
 </main>
 <script>
 const el=id=>document.getElementById(id),put=(id,s)=>el(id).textContent=s;
+function receipts(){
+ const panel=el('audit'),rows=el('receiptRows');
+ let loading=false,last='';
+ async function refresh(){
+  if(loading||!panel.open||document.hidden)return;
+  loading=true;
+  try{
+   const r=await fetch('/tools',{cache:'no-store',signal:AbortSignal.timeout(3500)});
+   if(!r.ok)throw Error();
+   const data=await r.json();
+   put('receiptStatus',data.device?'设备回执在线':'暂无近期设备回执');
+   put('receiptTurn',data.input_time?'最近输入 '+data.input_time+(data.observed?' 后有调用':' 后尚未观察到调用'):'等待语音输入');
+   put('receiptLink','最近 '+data.rows.length+' 次 · 自动更新');
+   const key=JSON.stringify(data.rows);
+   if(last===key)return;
+   last=key;
+   el('receiptEmpty').hidden=!!data.rows.length;
+   rows.replaceChildren();
+   for(const x of data.rows){
+    const row=rows.insertRow();
+    row.insertCell().textContent=x.time;
+    const name=row.insertCell();name.textContent=x.tool;name.dataset.source=x.source;
+    row.insertCell().textContent=x.source;
+    const badge=document.createElement('span');
+    badge.textContent=(x.late?'迟到 · ':'')+x.state;
+    if(['完成','已发送','无匹配'].includes(x.state))badge.className='good';
+    if(['失败','超时未确认','已取消','已禁用','未授权'].includes(x.state))badge.className='bad';
+    row.insertCell().append(badge);
+    row.insertCell().textContent=x.ms===null?'—':x.ms+' ms';
+   }
+  }catch{put('receiptStatus','更新失败，显示上次记录')}
+  finally{loading=false}
+ }
+ panel.addEventListener('toggle',refresh);
+ setInterval(refresh,1500);
+}
+receipts();
 function profileEditor(){
  const panel=el('personal'),box=el('profileFields'),save=el('saveProfile');
  const name=el('robotName'),home=el('homeText'),status=el('profileStatus');
@@ -270,13 +328,17 @@ function show(d){
  put('wifi',s.rssi!=null?s.rssi+' dBm':'—');
  put('rtt',d.frame&&s.vision_ms?s.vision_ms+' ms':'—');
  put('mem',s.internal?Math.round(s.internal/1024)+' KiB 内部':'—');
+ const reasons=['尚无尝试','已到位','跟随范围或步幅限制','控制器忙','初始姿态越界','动作中断','控制器或保护检查失败'];
+ put('followStatus',!d.online?'等待设备':!s.tracking?'追踪关':!s.actions?'仅眼神':s.locked?'已锁定人脸':'等待人脸');
+ put('followCounts',s.follow_attempts==null?'暂无跟随步数，需 V0.20.5 固件':'本次开机尝试 '+s.follow_attempts+' 步，完成 '+s.follow_steps+' 步。不含点头和摇头。');
+ put('followLast',s.follow_attempts?'最近一次尝试 · '+reasons[s.follow_result]+' · 采样前 '+Math.round(s.follow_age_ms/1000)+' 秒':'');
  put('phase',({idle:'模型空闲',warming:'模型预热中',running:'模型已加载',error:'模型重试中'})[d.phase]||'—');
  photo('live',d.frame,d.jpeg);photo('pair',d.pair,d.compared);
  put('fps',d.fps&&!stale?d.fps.toFixed(1)+' FPS · 320 × 240':'320 × 240 · 灰度');
  el('hintRow').hidden=el('qaRow').hidden=d.mode!=='live';
  const h=d.hints||{};
- put('hintTime',h.sent?(h.ack_ms==null?'最近一次未确认':'确认 '+h.ack_ms+' ms'):'等待讲话');
- put('hintStats',h.sent?'已发送 '+h.sent+' 次 · 已确认 '+h.confirmed+' 次 · 最近画面 '+(h.age_ms/1000).toFixed(1)+' 秒前':'有新描述时，讲话期间发送文字');
+ put('hintTime','按需问答');
+ put('hintStats','追踪时画面留在本机，按提问返回文字。开启 VIEW 后可按需共享灰度图。');
 
  const path=h.dispatch_ms!=null?'工具委派 '+h.dispatch_ms+' ms':h.injected?'已送描述 · 未见本地工具调用':'暂无本地视觉事件';
  put('turnTrace','本轮　'+path+' · '+(h.output?'已见输出转写':'未见输出转写'));
