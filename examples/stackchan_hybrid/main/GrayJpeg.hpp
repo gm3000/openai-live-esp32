@@ -23,20 +23,28 @@ public:
         encoder = nullptr;
         storage = nullptr;
     }
-    unsigned encode(const uint8_t *rgb, uint8_t *out, unsigned limit, int luma_offset = -1) {
+    uint8_t *input() {
         if (!encoder) {
             auto cfg = gray_config();
-            if (jpeg_enc_open(&cfg,&encoder) != JPEG_ERR_OK) return 0;
+            if (jpeg_enc_open(&cfg,&encoder) != JPEG_ERR_OK) return nullptr;
             storage = static_cast<uint8_t *>(heap_caps_aligned_alloc(
                 16,pixels+capacity+64,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-            if (!storage) { release(); return 0; }
+            if (!storage) { release(); return nullptr; }
         }
+        return storage;
+    }
+    unsigned encode(const uint8_t *rgb, uint8_t *out, unsigned limit, int luma_offset = -1) {
+        if (!input()) return 0;
         const auto start = esp_timer_get_time();
         for (unsigned i=0; i<pixels; ++i) {
             if (luma_offset >= 0) { storage[i] = rgb[2*i+luma_offset]; continue; }
             unsigned p = (rgb[2*i]<<8) | rgb[2*i+1];
             storage[i] = ((p>>11)*77 + ((p>>5)&63)*75 + (p&31)*29)>>5;
         }
+        return encode_gray(out,limit,start);
+    }
+    unsigned encode_gray(uint8_t *out, unsigned limit, int64_t start) {
+        if (!storage || !encoder || !out) return 0;
         auto dst = storage+pixels;
         memset(dst+capacity,0xa5,64);
         int n = 0;

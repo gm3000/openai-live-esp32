@@ -43,6 +43,19 @@ static int push(RtpDecoder *d, uint16_t sequence, uint32_t time) {
   return rtp_decoder_push(d, p, sizeof(p), time);
 }
 static void receive_order(void) {
+  {
+    RtpDecoder delay;
+    Capture window = {0};
+    rtp_decoder_init(&delay, CODEC_OPUS, received, &window);
+    delay.wait_ms = 120;
+    CHECK(push(&delay, 10, 0) == 0 && push(&delay, 12, 20) == 0);
+    rtp_decoder_flush(&delay, 139);
+    CHECK(window.n == 1 && push(&delay, 11, 139) == 0);
+    CHECK(window.n == 3 && delay.skipped == 0);
+    CHECK(push(&delay, 14, 150) == 0);
+    rtp_decoder_flush(&delay, 270);
+    CHECK(delay.skipped == 1 && window.n == 4);
+  }
   RtpDecoder d;
   Capture c = {0};
   rtp_decoder_init(&d, CODEC_OPUS, received, &c);
@@ -55,6 +68,7 @@ static void receive_order(void) {
         c.values[2] == 102);
   CHECK(push(&d, 101, 40) == 1); /* already played */
   CHECK(d.late_dropped == 2 && !d.buffered && !d.skipped);
+  CHECK(d.duplicates == 1);
   CHECK(push(&d, 105, 50) == 0);
   rtp_decoder_flush(&d, 89);
   CHECK(c.n == 3);
@@ -67,6 +81,14 @@ static void receive_order(void) {
   CHECK(push(&d, 110, 100) == 0);
   rtp_decoder_flush(&d, 140);
   CHECK(c.n == 7 && c.values[5] == 108 && c.values[6] == 110 && d.skipped == 4);
+  CHECK(d.expired_gaps == 4 && !d.pressure_gaps);
+  CHECK(push(&d, 112, 150) == 0);
+  d.defer_expiry = 1;
+  CHECK(push(&d, 113, 195) == 0 && d.buffered == 2);
+  CHECK(push(&d, 111, 196) == 0 && !d.buffered);
+  d.defer_expiry = 0;
+  rtp_decoder_flush(&d, 196);
+  CHECK(c.n == 10 && c.values[7] == 111 && c.values[9] == 113 && d.skipped == 4);
 }
 static void receive_wrap_and_bounds(void) {
   RtpDecoder d;
@@ -101,6 +123,7 @@ static void receive_wrap_and_bounds(void) {
   CHECK(push(&d, 11, 2) == 0); /* pressure: skip the hole, retain the burst */
   CHECK(c.n == 10 && !d.buffered);
   CHECK(!d.overflow_dropped && d.skipped == 2);
+  CHECK(d.pressure_gaps == 2 && !d.expired_gaps);
   for (unsigned i = 1; i < c.n; ++i)
     CHECK(c.values[i] == i + 2);
   CHECK(push(&d, 2, 3) == 1 && push(&d, 1, 4) == 1);

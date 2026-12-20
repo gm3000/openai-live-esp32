@@ -189,3 +189,26 @@ def test_switch_reports_follow_heartbeat_and_camera_without_controlling_robot(mo
     for event, pair in zip(sent, [(0,0), (1,0), (1,1), (0,0)]):
         assert event['type'] == 'session.thinking.append'
         assert 'SWITCHES tracking=%d actions=%d' % pair in event['content']
+
+
+def test_alpha_tracking_reconnect_requires_recent_paired_peer(monkeypatch, capsys):
+    monkeypatch.setattr(sideband.threading.Thread, 'start', lambda _: None)
+    monkeypatch.setattr(sideband.host, 'api_token', lambda: 'private')
+    budget = sideband.Budget(clock=True, contextual=True, demand_only=True)
+    budget.alpha_vision = True
+    obs = sideband.Observer('test', budget)
+    delays = []
+    monkeypatch.setattr(obs.stop, 'wait', lambda delay: delays.append(delay))
+    attempts = []
+
+    def offline(*args, **kw):
+        attempts.append(True)
+        if len(attempts) == 4:
+            budget.switches = (time.monotonic()-10, 1, 0)
+        raise TimeoutError('private')
+
+    monkeypatch.setattr(sideband, 'connect', offline)
+    budget.report_switches(dict(peer=1, tracking=1, actions=0))
+    obs.run()
+    assert len(attempts) == 4 and delays == [0,1,3,5,8]
+    assert 'private' not in capsys.readouterr().out

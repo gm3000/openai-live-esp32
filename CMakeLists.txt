@@ -123,6 +123,15 @@ target_compile_options(stackchan_expression_tests PRIVATE -Wall -Wextra -Werror 
 add_test(NAME stackchan_expression COMMAND stackchan_expression_tests)
 target_compile_definitions(stackchan_expression_tests PRIVATE STACKCHAN_FACE=1 STACKCHAN_HYBRID=1)
 
+add_executable(stackchan_alpha_tests tests/test_stackchan_alpha.cpp)
+target_include_directories(stackchan_alpha_tests PRIVATE examples/stackchan/main tools/stackchan_alpha
+    components/live/include components/live_esp32)
+target_link_libraries(stackchan_alpha_tests PRIVATE cjson)
+target_compile_features(stackchan_alpha_tests PRIVATE cxx_std_17)
+target_compile_options(stackchan_alpha_tests PRIVATE -Wall -Wextra -Werror -Wpedantic -UNDEBUG)
+target_compile_definitions(stackchan_alpha_tests PRIVATE STACKCHAN_FACE=1 STACKCHAN_HYBRID=1 STACKCHAN_ALPHA=1 LIVE_MAX_FUNCTION_TOOLS=10)
+add_test(NAME stackchan_alpha COMMAND stackchan_alpha_tests)
+
 add_executable(stackchan_legacy_expression_tests tests/test_stackchan_expression.cpp)
 target_include_directories(stackchan_legacy_expression_tests PRIVATE examples/stackchan/main components/live_esp32)
 target_link_libraries(stackchan_legacy_expression_tests PRIVATE live)

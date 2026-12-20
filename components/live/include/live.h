@@ -13,7 +13,9 @@ extern "C" {
  * be serialized by the application. Callbacks may use getters, but must queue
  * mutations until they return. All callback pointers are borrowed for the call.
  */
+#ifndef LIVE_MAX_FUNCTION_TOOLS
 #define LIVE_MAX_FUNCTION_TOOLS 9
+#endif
 #define LIVE_MAX_JSON_BYTES 16384
 #define LIVE_MAX_SDP_BYTES 8192
 #define LIVE_MAX_COMMENTARY_BYTES 256
@@ -65,7 +67,7 @@ typedef struct {
   const char *responses_instructions;
   bool responses_web_search; /* Enable hosted web_search with auto tool choice.
                               */
-  /* Optional JSON array of up to nine client function tools (4096 bytes).
+  /* Optional JSON array of up to LIVE_MAX_FUNCTION_TOOLS functions (4096 bytes).
    * Copied and validated. Client tools are requested serially. */
   const char *responses_tools_json;
   /* Wait for speech before starting inference. Keep sending microphone RTP.

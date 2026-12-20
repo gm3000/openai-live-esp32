@@ -348,6 +348,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def log_request(self, code='-', size='-'):
+        if self.command == 'POST' and getattr(self, 'path', '') == '/home':
+            print('Home web POST', code, flush=True)
+
     def do_POST(self):
         if self.path not in ('/prompts', '/profile', '/home'):
             return self.send_error(404)
@@ -362,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             request = json.loads(self.rfile.read(size).decode('utf-8'))
             if self.path == '/home':
-                result = home_tools.web_update(request)
+                result = home_tools.web_update(request, include_state=True)
                 if 'error' in result:
                     return self.send_error(409)
                 return self.reply('application/json', json.dumps(result).encode())

@@ -33,7 +33,7 @@ struct PeerConnection {
   uint8_t packet[STUN_ATTR_BUF_SIZE], plain[STUN_ATTR_BUF_SIZE];
   int packet_size, offered, remote_set, audio_send_result;
   uint32_t check_started;
-  uint32_t last_rtp_ms;
+  uint32_t last_rtp_ms, last_rtp_timestamp;
   uint16_t last_rtp_sequence;
   int have_rtp_sequence;
   void (*onstate)(PeerConnectionState, void *);
@@ -195,12 +195,23 @@ const char *peer_connection_state_to_string(PeerConnectionState state) {
   return state >= 0 && state <= PEER_CONNECTION_CLOSED ? names[state]
                                                        : "unknown";
 }
+void peer_connection_reorder_wait(PeerConnection *pc, unsigned ms) {
+  if (pc && (!ms || (ms >= 40 && ms <= 120)))
+    pc->decoder.wait_ms = ms;
+}
+
 void peer_connection_get_stats(PeerConnection *pc, PeerConnectionStats *stats) {
   if (pc && stats) {
     pc->stats.rtp_late_dropped = pc->decoder.late_dropped;
     pc->stats.rtp_buffer_dropped = pc->decoder.overflow_dropped;
     pc->stats.rtp_playout_gaps = pc->decoder.skipped;
+    pc->stats.rtp_expired_gaps = pc->decoder.expired_gaps;
+    pc->stats.rtp_pressure_gaps = pc->decoder.pressure_gaps;
+    pc->stats.rtp_duplicates = pc->decoder.duplicates;
     *stats = pc->stats;
+    stats->udp_packets = pc->agent.udp_packets;
+    stats->udp_max_gap_ms = pc->agent.udp_max_gap_ms;
+    stats->udp_stalls = pc->agent.udp_stalls;
   }
 }
 void *peer_connection_get_sctp(PeerConnection *pc) {
@@ -338,7 +349,91 @@ static int read_dtls(PeerConnection *pc) {
   }
   return 0;
 }
-int peer_connection_loop(PeerConnection *pc) {
+// A positive result allows another nonblocking read in this poll.
+// Finish the poll on DTLS, STUN, an empty socket or an error.
+static int read_datagram(PeerConnection *pc, uint32_t now) {
+  int n = agent_recv(&pc->agent, pc->packet, sizeof(pc->packet));
+  if (n < 0)
+    return fail(pc);
+  if (n < 1)
+    return 0;
+  if (rtcp_probe(pc->packet, (size_t)n)) {
+    uint32_t ssrc = n >= 8 ? wire_u32(pc->packet + 4) : 0;
+    /* RTCP cannot select the audio source: a report sender need not be the
+       RTP sender. Wait for SDP or valid authenticated RTP to bind it. */
+    if (!pc->config.audio_codec || !ssrc || ssrc != pc->remote.ssrc ||
+        dtls_srtp_decrypt_rtcp_packet(&pc->dtls, pc->packet, &n))
+      ++pc->stats.rejected_rtcp;
+    else {
+      if (rtcp_validate(pc->packet, (size_t)n))
+        ++pc->stats.rejected_rtcp;
+      else
+        ++pc->stats.accepted_rtcp;
+    }
+  } else if (dtls_srtp_probe(pc->packet)) {
+    pc->packet_size = n;
+    return read_dtls(pc);
+  } else if (rtp_packet_validate(pc->packet, (size_t)n) &&
+             pc->config.audio_codec) {
+    uint32_t ssrc = rtp_get_ssrc(pc->packet);
+    if (!ssrc || (pc->packet[1] & 127) != pc->decoder.type ||
+        (pc->remote.ssrc && pc->remote.ssrc != ssrc) ||
+        dtls_srtp_decrypt_rtp_packet(&pc->dtls, pc->packet, &n))
+      ++pc->stats.rejected_rtp;
+    else {
+      size_t offset, length;
+      if (rtp_payload(pc->packet, (size_t)n, &offset, &length)) {
+        /* libSRTP clones a wildcard stream on successful authentication.
+           Invalid first packets must neither pin the source nor retain a
+           stream for every attacker-chosen SSRC. Keep an established
+           stream's replay state intact. */
+        if (!pc->remote.ssrc &&
+            srtp_remove_stream(pc->dtls.srtp_in, htonl(ssrc)))
+          return fail(pc);
+        ++pc->stats.rejected_rtp;
+        return 0;
+      }
+      pc->remote.ssrc = ssrc;
+      if (rtp_decoder_push(&pc->decoder, pc->packet, (size_t)n, now) < 0)
+        ++pc->stats.rejected_rtp;
+      else {
+        uint16_t seq = wire_u16(pc->packet + 2);
+        if (pc->have_rtp_sequence) {
+          uint16_t delta = seq - pc->last_rtp_sequence;
+          if (delta >= 0x8000)
+            ++pc->stats.rtp_reordered;
+          else if (delta > 1)
+            pc->stats.rtp_sequence_gaps += delta - 1;
+          uint32_t gap = now - pc->last_rtp_ms;
+          if (gap >= 80)
+            ++pc->stats.rtp_stalls;
+          /* Opus RTP clock is 48 kHz. Difference modulo 2^32 handles
+             wrap and reordered timestamps. Ignore clock discontinuities. */
+          uint32_t elapsed = wire_u32(pc->packet + 4) - pc->last_rtp_timestamp;
+          uint32_t variation = gap * 48u - elapsed;
+          if (variation > UINT32_MAX / 2)
+            variation = 0u - variation;
+          if (variation <= 480000 && gap <= 10000) {
+            uint32_t us = variation * 1000u / 48u;
+            pc->stats.rtp_jitter_us =
+                (15u * pc->stats.rtp_jitter_us + us + 8u) / 16u;
+          }
+          if (gap > pc->stats.rtp_max_gap_ms)
+            pc->stats.rtp_max_gap_ms = gap;
+          if (delta && delta < 0x8000)
+            pc->last_rtp_sequence = seq;
+        } else
+          pc->last_rtp_sequence = seq;
+        pc->have_rtp_sequence = 1;
+        pc->last_rtp_ms = now;
+        pc->last_rtp_timestamp = wire_u32(pc->packet + 4);
+        ++pc->stats.accepted_rtp;
+      }
+    }
+  }
+  return 1;
+}
+static int poll_peer(PeerConnection *pc, int burst) {
   if (!pc || pc->state == PEER_CONNECTION_FAILED)
     return -1;
   if (pc->state == PEER_CONNECTION_CONNECTED &&
@@ -370,83 +465,41 @@ int peer_connection_loop(PeerConnection *pc) {
     uint32_t now = ports_get_epoch_time();
     if (pc->sctp.failed || pc->dtls.state == DTLS_SRTP_STATE_FAILED)
       return fail(pc);
-    // Expire reorder gaps even when the next UDP packet never arrives or
-    // buffered DTLS records occupy this poll.
-    rtp_decoder_flush(&pc->decoder, now);
+    const int dtls_pending = pc->packet_size || mbedtls_ssl_check_pending(&pc->dtls.ssl);
+    if (!burst || dtls_pending)
+      rtp_decoder_flush(&pc->decoder, now);
     if ((uint32_t)(now - pc->agent.binding_request_sent_time) >=
             pc->agent.consent_interval &&
         agent_send_binding_request(&pc->agent) < 0)
       return fail(pc);
-    if (pc->packet_size || mbedtls_ssl_check_pending(&pc->dtls.ssl))
+    if (dtls_pending)
       return read_dtls(pc);
-    int n = agent_recv(&pc->agent, pc->packet, sizeof(pc->packet));
-    if (n < 0)
-      return fail(pc);
-    if (n < 1)
-      return 0;
-    if (rtcp_probe(pc->packet, (size_t)n)) {
-      uint32_t ssrc = n >= 8 ? wire_u32(pc->packet + 4) : 0;
-      /* RTCP cannot select the audio source: a report sender need not be the
-         RTP sender. Wait for SDP or valid authenticated RTP to bind it. */
-      if (!pc->config.audio_codec || !ssrc || ssrc != pc->remote.ssrc ||
-          dtls_srtp_decrypt_rtcp_packet(&pc->dtls, pc->packet, &n))
-        ++pc->stats.rejected_rtcp;
-      else {
-        if (rtcp_validate(pc->packet, (size_t)n))
-          ++pc->stats.rejected_rtcp;
-        else
-          ++pc->stats.accepted_rtcp;
-      }
-    } else if (dtls_srtp_probe(pc->packet)) {
-      pc->packet_size = n;
-      return read_dtls(pc);
-    } else if (rtp_packet_validate(pc->packet, (size_t)n) &&
-               pc->config.audio_codec) {
-      uint32_t ssrc = rtp_get_ssrc(pc->packet);
-      if (!ssrc || (pc->packet[1] & 127) != pc->decoder.type ||
-          (pc->remote.ssrc && pc->remote.ssrc != ssrc) ||
-          dtls_srtp_decrypt_rtp_packet(&pc->dtls, pc->packet, &n))
-        ++pc->stats.rejected_rtp;
-      else {
-        size_t offset, length;
-        if (rtp_payload(pc->packet, (size_t)n, &offset, &length)) {
-          /* libSRTP clones a wildcard stream on successful authentication.
-             Invalid first packets must neither pin the source nor retain a
-             stream for every attacker-chosen SSRC. Keep an established
-             stream's replay state intact. */
-          if (!pc->remote.ssrc &&
-              srtp_remove_stream(pc->dtls.srtp_in, htonl(ssrc)))
-            return fail(pc);
-          ++pc->stats.rejected_rtp;
-          return 0;
-        }
-        pc->remote.ssrc = ssrc;
-        if (rtp_decoder_push(&pc->decoder, pc->packet, (size_t)n, now) < 0)
-          ++pc->stats.rejected_rtp;
-        else {
-          uint16_t seq = wire_u16(pc->packet + 2);
-          if (pc->have_rtp_sequence) {
-            uint16_t delta = seq - pc->last_rtp_sequence;
-            if (delta >= 0x8000)
-              ++pc->stats.rtp_reordered;
-            else if (delta > 1)
-              pc->stats.rtp_sequence_gaps += delta - 1;
-            uint32_t gap = now - pc->last_rtp_ms;
-            if (gap > pc->stats.rtp_max_gap_ms)
-              pc->stats.rtp_max_gap_ms = gap;
-            if (delta && delta < 0x8000)
-              pc->last_rtp_sequence = seq;
-          } else
-            pc->last_rtp_sequence = seq;
-          pc->have_rtp_sequence = 1;
-          pc->last_rtp_ms = now;
-          ++pc->stats.accepted_rtp;
-        }
-      }
+    if (!burst)
+      return read_datagram(pc, now) < 0 ? -1 : 0;
+    // A packet already queued behind a burst can still close a reorder gap.
+    // Keep delivering contiguous frames and enforce capacity while draining.
+    pc->decoder.defer_expiry = 1;
+    int result = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+      const uint32_t at = ports_get_epoch_time();
+      if (i && (uint32_t)(at - now) >= 2)
+        break;
+      result = read_datagram(pc, at);
+      if (result <= 0)
+        break;
+      if (i)
+        ++pc->stats.udp_burst_packets;
     }
+    pc->decoder.defer_expiry = 0;
+    if (result < 0)
+      return -1;
+    rtp_decoder_flush(&pc->decoder, ports_get_epoch_time());
   }
   return 0;
 }
+int peer_connection_loop(PeerConnection *pc) { return poll_peer(pc, 0); }
+int peer_connection_loop_burst(PeerConnection *pc) { return poll_peer(pc, 1); }
+
 static int send_audio(PeerConnection *pc, const uint8_t *packet, size_t size,
                       const uint32_t *capture_timestamp) {
   if (!pc || pc->state != PEER_CONNECTION_CONNECTED || !pc->config.audio_codec)

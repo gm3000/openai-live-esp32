@@ -5,18 +5,56 @@ import json
 import socket
 import time
 import argparse
+import tempfile
+from pathlib import Path
 
 import broker
 import host
 import media
 
 
-def probe(motion=False):
+def agent_probe(direct=False):
+    import home_tools
+    import sideband
+    with tempfile.TemporaryDirectory() as tmp:
+        old = broker.PROFILE, home_tools.DB
+        budget = sideband.Budget(contextual=True, clock=True, demand_only=True)
+        try:
+            broker.PROFILE = Path(tmp)/'fictional.json'
+            broker.PROFILE.write_text(json.dumps(dict(name="测试云朵", household="虚构测试家庭")))
+            broker.PROFILE.chmod(0o600)
+            home_tools.DB = Path(tmp)/'fixture.sqlite3'
+            home_tools.web_update(dict(kind='shopping',enabled=True))
+            if direct:
+                home_tools.web_update(dict(kind='todo',enabled=True))
+                budget.direct_home = home_tools.DirectHome('fixture')
+            probe(agent=budget)
+            rows = home_tools.snapshot()['entries']
+            if direct:
+                if len(rows)!=2 or {r['kind'] for r in rows} != {'shopping','todo'}:
+                    raise RuntimeError('Missing shopping or todo')
+                print('Fixture shopping and todo confirmed without Sideband')
+                return
+            if len(rows)!=1 or rows[0]['kind']!='shopping' or '苹果' not in rows[0]['text']:
+                raise RuntimeError('Missing synthetic shopping receipt')
+            print('Fixture shopping entry verified')
+        finally:
+            budget.discard()
+            broker.PROFILE, home_tools.DB = old
+
+
+def probe(motion=False, agent=None, volume=False):
+    direct = agent and agent.direct_home
     audio = media.synth('你好，只回答好。')
     commands = ('请打开动作。', '请开心地点一下头。', '请关闭动作。') if motion else (
         '请打开眼神追踪。', '请关闭眼神追踪。')
+    if agent:
+        commands = ('请把苹果加入购物清单。', '请添加一条待办，明天浇花。' if direct else '请开始一个三十秒的倒计时。')
+    if volume:
+        commands = ('请把扬声器音量调到百分之六十。', '请把音量调大一点。', '音量调小十格。', '现在的音量是多少？')
+        level = 76
     for command in commands:
-        audio.extend([bytes(960)] * 395)
+        audio.extend([bytes(960)] * (550 if agent else 395))
         audio.extend(media.synth(command))
     events = deque()
     calls = []
@@ -29,7 +67,7 @@ def probe(motion=False):
             if event['type'] in ('session.input_transcript.delta', 'session.output_transcript.delta'):
                 print(event.get('delta', ''), end='', flush=True)
             if event['type'] == 'response.event':
-                events.append(event['event'])
+                events.append((event['event'],event.get('delegation_id')))
 
     lib = host.native()
     try:
@@ -37,10 +75,16 @@ def probe(motion=False):
             sock.connect(('api.openai.com', 443))
             doc = json.loads(host.offer(lib, receive, sock.getsockname()[0]))
         doc['session'] = broker.alpha_motion_session() if motion else broker.alpha_vision_session()
+        if agent:
+            doc['session'] = broker.alpha_agent_session(bool(direct))
+        if volume:
+            doc['session'] = broker.alpha_agent_session(volume=True)
         offer = broker.checked_offer(json.dumps(doc), True)
+        if agent and '测试云朵' not in offer.decode():
+            raise RuntimeError('Unexpected profile')
         answer = broker.answer_only(host.signal_offer(offer))
         host.check(lib.sc_answer(answer, len(answer)), 'answer')
-        deadline = time.monotonic() + 65
+        deadline = time.monotonic() + (100 if agent else 65)
         start = None
         closing = False
         n = 0
@@ -50,21 +94,45 @@ def probe(motion=False):
             if state == host.ACTIVE and not closing:
                 if start is None:
                     start = now
+                    if agent and not direct:
+                        agent.heartbeat(json.loads(answer)['session']['id'],
+                                        dict(peer=1, tracking=0, actions=0))
                 if now - start >= n * .02:
                     pcm = audio.popleft() if n >= 140 and audio else bytes(960)
                     host.check(lib.sc_mic(pcm, 960, n * 960), 'speech')
                     n += 1
-                if now - start > (46 if motion else 34):
-                    host.check(lib.sc_close(), 'close')
-                    closing = True
             while events:
-                sub = events.popleft()
+                sub, did = events.popleft()
                 if sub['type'] == 'response.output_item.done':
                     item = sub['item']
                     if item['type'] == 'function_call':
                         name = item['name']
                         args = json.loads(item['arguments'])
-                        if name == 'set_expression' and motion:
+                        if volume:
+                            if name!='set_volume' or set(args)!={'op','value'}:
+                                raise RuntimeError('Unexpected volume call')
+                            op, value = args['op'],args['value']
+                            if type(value)!=int or not 0<=value<=100 or op not in ('get','set','up','down'):
+                                raise RuntimeError('Invalid volume arguments')
+                            step = value or 5
+                            target = {'get':level,'set':value,'up':min(100,level+step),'down':max(0,level-step)}[op]
+                            result = json.dumps(dict(volume=target,changed=target!=level))
+                            level = target
+                            calls.append((op,level))
+                        elif agent and name == 'host_home':
+                            calls.append(name)
+                            if not direct:
+                                continue
+                            packet = (b'H763'+item['call_id'].encode().ljust(65,b'\0')+
+                                      did.encode().ljust(129,b'\0')+item['arguments'].encode())
+                            reply = direct.reply(packet.ljust(960,b'\0'))
+                            if not reply[4]:
+                                raise RuntimeError('Direct tool rejected')
+                            result = reply[5:].rstrip(b'\0').decode()
+                        elif agent and name == 'countdown':
+                            calls.append((args.get('op'), args.get('seconds')))
+                            result = 'ok=1 timer=running remaining_seconds=30. Do not retry.'
+                        elif name == 'set_expression' and motion:
                             calls.append((args.get('emotion'), args.get('gesture')))
                             result = 'Expression accepted. Gesture sequence completed, torque released.'
                         elif name == ('set_actions' if motion else 'set_tracking'):
@@ -88,12 +156,26 @@ def probe(motion=False):
                         host.check(lib.sc_result(raw, len(raw)), 'simulated receipt')
                     pending.clear()
                     host.check(lib.sc_continue(), 'continue')
+            # Drain tool events before closing. A delayed delegation may finish
+            # after the usual 46s audio window, especially on slow links.
+            if start is not None and state == host.ACTIVE and not closing:
+                elapsed = now - start
+                finished = not pending and (calls.count('host_home')==2 if direct else (('start', 30) in calls and 'host_home' in calls))
+                if agent and elapsed > 75 and not finished:
+                    raise RuntimeError('Timed out waiting for agent tools')
+                if elapsed > (50 if volume else 46 if motion or agent else 34) and (not agent or finished):
+                    host.check(lib.sc_close(), 'close')
+                    closing = True
             if state == host.CLOSED:
                 break
             time.sleep(.002)
         if not closing or state != host.CLOSED:
             raise RuntimeError('Incomplete Live session')
         expected = [True, ('Happy', 'nod'), False] if motion else [True, False]
+        if agent:
+            expected = ['host_home']*2 if direct else ['host_home', ('start',30)]
+        if volume:
+            expected = [('set',60),('up',65),('down',55),('get',55)]
         if calls != expected or pending:
             raise RuntimeError(f'Unexpected switch calls: {calls}')
     finally:
@@ -103,4 +185,15 @@ def probe(motion=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--motion', action='store_true', help='Use Alpha 6 simulated action tools')
-    probe(parser.parse_args().motion)
+    parser.add_argument('--volume', action='store_true', help='Simulate the Live speaker using an empty household profile')
+    parser.add_argument('--agent', action='store_true', help='Isolated Alpha 7 shopping + timer smoke test')
+    parser.add_argument('--direct-home', action='store_true', help='Test local shopping and todo without Sideband')
+    args = parser.parse_args()
+    if args.volume:
+        with tempfile.TemporaryDirectory() as tmp:
+            broker.PROFILE = Path(tmp)/'empty.json'
+            probe(volume=True)
+    elif args.agent or args.direct_home:
+        agent_probe(args.direct_home)
+    else:
+        probe(args.motion)

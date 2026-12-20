@@ -1,5 +1,6 @@
-"""Switch the existing Mac mini LaunchAgent between v100a51 and v100a6 when idle."""
+"""Switch the existing Mac mini LaunchAgent between v100a781 and v100a783 when idle."""
 import argparse
+from datetime import datetime
 import os
 from pathlib import Path
 import plistlib
@@ -19,11 +20,21 @@ def load(raw):
     subprocess.run(['launchctl','bootstrap',DOMAIN,str(PLIST)],check=True)
 
 
-def activate(rollback, serial_idle=False):
+def idle_heartbeat(directory):
+    from metrics import recent
+    samples = [r for r in recent(directory, 1) if r['event'] == 'sample']
+    if not samples:
+        return False
+    last = samples[-1]
+    age = time.time() - datetime.fromisoformat(last['time']).timestamp()
+    return 0 <= age <= 20 and all(last.get(k) == 0 for k in ('busy','peer','actions','tracking'))
+
+
+def activate(rollback, serial_idle=False, check_heartbeat=False):
     os.umask(0o077)
     before = PLIST.read_bytes()
     config = plistlib.loads(before)
-    old, new = ROOT/'v100a51', ROOT/'v100a6'
+    old, new = ROOT/'v100a781', ROOT/'v100a783'
     if rollback:
         old, new = new, old
     if config['WorkingDirectory'] == str(new):
@@ -37,8 +48,11 @@ def activate(rollback, serial_idle=False):
     config['ProgramArguments'] = [*args,'--console']
     (new/'previous.plist').write_bytes(before)
     # Alpha 4 and 5 report idle state only over the board USB console.
-    if not serial_idle:
-        raise RuntimeError('Check USB busy=0 peer=0 before using --serial-idle')
+    if check_heartbeat:
+        if not idle_heartbeat(old):
+            raise RuntimeError('No recent idle heartbeat. Service unchanged.')
+    elif not serial_idle:
+        raise RuntimeError('Use --idle-heartbeat or confirm idle via USB with --serial-idle')
     subprocess.run(['launchctl','bootout',DOMAIN,str(PLIST)],check=True)
     try:
         load(plistlib.dumps(config))
@@ -62,6 +76,8 @@ def activate(rollback, serial_idle=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--rollback',action='store_true')
-    parser.add_argument('--serial-idle', action='store_true')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--serial-idle', action='store_true')
+    group.add_argument('--idle-heartbeat', action='store_true')
     args = parser.parse_args()
-    activate(args.rollback, args.serial_idle)
+    activate(args.rollback, args.serial_idle, args.idle_heartbeat)

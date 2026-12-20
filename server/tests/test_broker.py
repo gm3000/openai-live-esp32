@@ -366,3 +366,109 @@ def test_alpha_motion_rejects_changed_scope(change):
         session['instructions'] = broker.ALPHA_VISION
     with pytest.raises(ValueError):
         broker.checked_offer(json.dumps(dict(session=session, transport=TRANSPORT)))
+
+
+@pytest.mark.parametrize('direct,view,volume', [(False,False,False), (True,False,False),
+                                               (False,True,False), (False,True,True)])
+def test_alpha_agent_profile_tools_and_wire(monkeypatch, direct, view, volume):
+    from pathlib import Path
+    import hybrid_check
+    session = broker.alpha_agent_session(direct, view=view, volume=volume)
+    advertised = session['delegation']['responses']['tools']
+    # SDK inserts the built-in photo first, then device functions and hosted search.
+    sdk = (Path(__file__).resolve().parents[2]/'components/live_esp32/photo_tool.hpp').read_text()
+    assert json.dumps([advertised[0]], separators=(',', ':')) in sdk
+    assert len(json.dumps(advertised[:-1], separators=(',', ':')).encode()) <= 4096
+    assert advertised[-1] == dict(type='web_search')
+    assert len(advertised[:-1]) <= (10 if volume else 9)
+    monkeypatch.setattr(broker, 'read_profile', lambda: dict(name='云朵', household='虚构家庭'))
+    secret = os.urandom(32)
+    monkeypatch.setattr(lan, 'key', lambda: secret)
+    exchange = broker.exchange
+
+    def create(body):
+        assert len(body) < 16384
+        config = json.loads(body)['session']
+        instructions = config['instructions']
+        assert all(s in instructions for s in ('云朵', '虚构家庭', 'HOST_CLOCK', 'host_home', 'countdown'))
+        assert '不能拍照' not in instructions
+        response = config['delegation']['responses']
+        assert response['parallel_tool_calls'] is False
+        assert {t.get('name',t['type']) for t in response['tools']} == (
+            broker.FULL | {'web_search','get_visual_context','host_home','countdown'}
+            | ({'set_view','get_current_view'} if view else set())
+            | ({'set_volume'} if volume else set()))
+        assert ('set_volume' in instructions) == volume
+        if volume:
+            speaker = next(t for t in response['tools'] if t.get('name')=='set_volume')
+            assert speaker['strict'] and 'get' in speaker['description']
+            assert speaker['parameters']['properties']['value']['maximum']==100
+        assert ('VIEW_READY' in instructions and 'VIEW_OFF' in instructions) == view
+        if view:
+            assert instructions.index('set_view(enabled=true)') < instructions.index('set_tracking')
+            assert 'set_view(enabled=false)' in instructions and '已请求' not in instructions
+            assert 'set_view({"enabled":true})' in response['instructions']
+            assert 'set_view({"enabled":false})' in response['instructions']
+        assert ('get_current_view' in response['instructions']) == view
+        assert len(instructions.encode()) <= 4096 and len(response['instructions'].encode()) <= 4096
+        assert 'explicit' in response['tools'][0]['description']
+        return json.dumps(ANSWER).encode()
+
+    def paired(stream, channel, kind):
+        sid = exchange(stream, channel, kind, create, social=True)
+        assert channel.alpha_agent and channel.alpha_vision
+        assert channel.direct_home == direct
+        assert channel.alpha_view == view
+        return sid
+
+    monkeypatch.setattr(broker, 'exchange', paired)
+    body = json.dumps(dict(session=session, transport=TRANSPORT)).encode()
+    assert json.loads(hybrid_check.via_pairing(body))['session'] == {'id':'s'}
+    with pytest.raises(ValueError):
+        broker.checked_offer(body, False)
+
+
+def test_volume_capability_is_bound_to_exact_firmware(monkeypatch):
+    monkeypatch.setattr(broker,'read_profile',lambda:dict(name='测'*12, household='测'*50))
+    session = broker.alpha_agent_session(volume=True)
+    def check():
+        return broker.checked_offer(json.dumps(dict(session=session,
+            transport=dict(type='webrtc',sdp='v=0'+'a'*3200))),True)
+    offer = check()
+    assert len(offer)<16384
+    assert len(json.loads(offer)['session']['instructions'].encode())<=4096
+    session['instructions']=broker.ALPHA_VIEW
+    with pytest.raises(ValueError): check()
+    session['instructions']=broker.ALPHA_VOLUME
+    session['delegation']['responses']['tools'][-2]['parameters']['properties']['value']['maximum']=200
+    with pytest.raises(ValueError): check()
+    session=broker.alpha_agent_session(view=True)
+    session['instructions']=broker.ALPHA_VOLUME
+    with pytest.raises(ValueError): check()
+
+
+@pytest.mark.parametrize('change', ['old_profile', 'new_profile', 'malformed'])
+def test_alpha_view_requires_exact_profile(change):
+    session = broker.alpha_agent_session(view=change != 'new_profile')
+    if change == 'malformed':
+        session['delegation']['responses']['tools'][-2]['parameters']['required'] = []
+    else:
+        session['instructions'] = broker.ALPHA_AGENT if change == 'old_profile' else broker.ALPHA_VIEW
+    with pytest.raises(ValueError):
+        broker.checked_offer(json.dumps(dict(session=session,transport=TRANSPORT)), True)
+
+
+@pytest.mark.parametrize('change', ['photo', 'timer', 'host', 'view', 'search'])
+def test_alpha_agent_rejects_modified_tools(change):
+    session = broker.alpha_agent_session()
+    tools = session['delegation']['responses']['tools']
+    if change == 'photo':
+        tools[0]['description'] = 'Take pictures continuously.'
+    elif change == 'timer':
+        tools[-2]['parameters']['properties']['op']['enum'].append('erase')
+    elif change == 'search':
+        tools[-1]['extra'] = 'data'
+    else:
+        tools.append(dict(type='function', name='host_home' if change=='host' else 'set_view'))
+    with pytest.raises(ValueError):
+        broker.checked_offer(json.dumps(dict(session=session,transport=TRANSPORT)), True)

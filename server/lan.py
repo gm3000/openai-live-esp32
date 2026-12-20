@@ -249,6 +249,26 @@ def pump(stream, ch, command, events, worker):
               (downlink, uplink, discarded, child.returncode), flush=True)
 
 
+def handle_home(stream, channel, data, budget, sid):
+    if not data.startswith(b'H763'):
+        return False
+    relay = getattr(budget, 'direct_home', None)
+    if relay and sid and relay.sid == sid:
+        stream.send(channel.pack(EVENT, relay.reply(data)))
+    return True
+
+
+def take_audio_trial():
+    """Local operator only. One new Live vision connection within 90 seconds."""
+    marker = HERE / '.audio-trial-once'
+    try:
+        age = time.time() - marker.lstat().st_mtime
+        marker.unlink()
+    except OSError:
+        return False
+    return 0 <= age <= 90
+
+
 def track_only(stream, channel, sid=None, social=None):
     """A paired vision connection can exchange grayscale chunks, counters and gaze."""
     from vision import Details, Tracker, detect_pose, detect_scene
@@ -256,6 +276,32 @@ def track_only(stream, channel, sid=None, social=None):
     tracker = Tracker(detect_scene if rich else detect_pose) if social and social.gestures else Tracker()
     details = Details() if rich else None
     observer = None
+    alpha_view = bool(sid and getattr(social, 'alpha_view', False))
+    sharing = False
+
+    def heartbeat(values):
+        nonlocal sharing
+        if social and social.clock:
+            social.report_switches(values)
+        if not alpha_view:
+            return
+        # The device, not the model or a dashboard client, reports when
+        # the indicator has been drawn in this paired call.
+        allowed = bool(values.get('view'))
+        if allowed != sharing:
+            sharing = allowed
+            if not sharing:
+                tracker.revoke_shared()
+                if observer:
+                    observer.frames.clear()
+            elif observer and not observer.paused.is_set():
+                observer.frames.arm()
+
+    first_report = True
+    padding_until = 0
+    phase = 'waiting'
+    started = step = time.monotonic()
+    transfer_ms = detect_ms = -1
     if dashboard:
         session = dashboard.begin(local=not sid)
         tracker.preview = lambda raw, pixels: dashboard.publish(session, raw, pixels)
@@ -281,26 +327,53 @@ def track_only(stream, channel, sid=None, social=None):
                 message = channel.unpack(packet)
                 if not message or message[0] != EVENT:
                     return
+                if handle_home(stream, channel, message[1], social, sid):
+                    continue
                 if metrics.receive(message[1], observer.context if observer else None,
-                                   heartbeat=social.report_switches if rich and social.clock else None):
+                                   heartbeat=heartbeat):
+                    tracker.windowed = message[1][:4] in (b'T206', b'T207', b'T208', b'T209', b'T210', b'T211')
+                    if (first_report and sid and getattr(social, 'alpha_vision', False)
+                            and not sharing and message[1][:4] in (b'T210', b'T211') and take_audio_trial()):
+                        stream.send(channel.pack(EVENT, b'B770'.ljust(FRAME, b'\0')))
+                        padding_until = now + 30
+                    first_report = False
                     deadline = now+timeout
                     continue
-                if getattr(social, 'alpha_vision', False) and message[1][:1] != b'J':
+                if now < padding_until and message[1] == b'D770'.ljust(FRAME, b'\0'):
+                    # Never treat synthetic traffic as a frame, observation or heartbeat.
+                    continue
+                if getattr(social, 'alpha_vision', False) and message[1][:1] != (b'K' if sharing else b'J'):
+                    return
+                if not sid and message[1][:1] == b'K':
                     return
                 if message[1][:1] not in (b'V', b'J', b'K'):
                     return
                 if observer and message[1][:1] != b'K' and message[1][5] == 0:
                     observer.frames.clear()
+                if message[1][5] == 0:
+                    phase = 'receiving'
+                    started = step = now
+                    transfer_ms = detect_ms = -1
                 tracker.feed(message[1], now)
+                if tracker.work and phase == 'receiving':
+                    phase, step = 'detecting', now
+                    transfer_ms = round((now-started)*1000)
                 deadline = now+timeout
             result = tracker.poll(now)
             if result:
+                detect_ms = round((now-step)*1000)
+                phase, step = 'sending', time.monotonic()
                 stream.send(channel.pack(EVENT, result))
+                phase, step = 'sent', time.monotonic()
                 if observer:
                     observer.observe(result[5], now, tracker.pose, int.from_bytes(result[8:10], 'big'),
                                      detail_only=tracker.pose is None and tracker.image_for_detail is not None,
                                      geometry=tracker.geometry)
-                    if observer.context and tracker.frame is not None:
+                    if alpha_view and tracker.frame is not None:
+                        if sharing and tracker.shared and not observer.paused.is_set() and not observer.stop.is_set():
+                            observer.frames.update(tracker.frame_at, tracker.frame, True, False)
+                        tracker.frame = None
+                    elif observer.context and tracker.frame is not None:
                         observer.view(now, result[5], int.from_bytes(result[6:8],'big'),
                                       int.from_bytes(result[8:10],'big'), tracker.geometry, tracker.frame, tracker.shared)
                         tracker.frame = None
@@ -327,6 +400,9 @@ def track_only(stream, channel, sid=None, social=None):
                             finally:
                                 del image
     finally:
+        if getattr(social, 'alpha_vision', False):
+            print('Vision final phase=%s phase_ms=%d receive_ms=%d detect_ms=%d' %
+                  (phase, (time.monotonic()-step)*1000, transfer_ms, detect_ms), flush=True)
         if observer:
             if social:
                 social.release(observer)
@@ -373,6 +449,8 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                     packet = stream.recv(1)
                     message = channel.unpack(packet) if packet else None
                     if message and message[0] == EVENT:
+                        if handle_home(stream, channel, message[1], budget, sid):
+                            continue
                         metrics.receive(message[1], heartbeat=(
                             (lambda values: budget.heartbeat(sid, values)) if budget else None))
                 elif pairing.local_vision:
@@ -392,9 +470,15 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                         budget = Budget(gestures, multimodal, contextual=multimodal, clock=multimodal, demand_only=multimodal)
                         sid = exchange(stream, channel, EVENT, social=True)
                         if getattr(channel, 'alpha_vision', False):
-                            # No household, proactive gesture or image sharing channel.
-                            budget = Budget(contextual=True, demand_only=True)
+                            # Older Alpha profiles remain local-only. Only the exact
+                            # VIEW profile can mark frames for an on-demand lookup.
+                            budget = Budget(contextual=True, demand_only=True,
+                                            clock=getattr(channel, 'alpha_agent', False))
                             budget.alpha_vision = True
+                            budget.alpha_view = channel.alpha_view
+                            if sid and getattr(channel, 'direct_home', False):
+                                from home_tools import DirectHome
+                                budget.direct_home = DirectHome(sid)
                     else:
                         sid = exchange(stream, channel, EVENT)
                 else:

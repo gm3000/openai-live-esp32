@@ -3,6 +3,7 @@ import struct
 import subprocess
 import threading
 import zlib
+import pytest
 
 import lan
 import metrics
@@ -122,13 +123,27 @@ def test_natural_state(monkeypatch):
     assert not c.snapshot(4)['robot']
 
 
-def test_alpha_vision_text_only_stream(monkeypatch, tmp_path):
+def test_private_audio_trial_expires_and_is_consumed_once(monkeypatch, tmp_path):
+    import os
+    monkeypatch.setattr(lan, 'HERE', tmp_path)
+    marker = tmp_path / '.audio-trial-once'
+    assert not lan.take_audio_trial()
+    marker.touch()
+    assert lan.take_audio_trial() and not lan.take_audio_trial()
+    marker.touch()
+    os.utime(marker, (1, 1))
+    assert not lan.take_audio_trial() and not marker.exists()
+
+
+@pytest.mark.parametrize('trial', [False, True])
+def test_alpha_vision_text_only_stream(monkeypatch, tmp_path, trial):
     from camera_dashboard import Dashboard
     import sideband
     import time
 
     dashboard = Dashboard()
     monkeypatch.setattr(lan, 'dashboard', dashboard)
+    monkeypatch.setattr(lan, 'HERE', tmp_path)
     monkeypatch.setattr(sideband.Observer, 'run', lambda self: None)
     budget = sideband.Budget(contextual=True, demand_only=True)
     budget.alpha_vision = True
@@ -152,6 +167,14 @@ def test_alpha_vision_text_only_stream(monkeypatch, tmp_path):
                                       args=(lan.Stream(b), server, 'test', budget), daemon=True)
             worker.start()
             stream = lan.Stream(a)
+            if trial:
+                (tmp_path / '.audio-trial-once').touch()
+                payload = b'T210' + payload[4:]
+                stream.send(client.pack(lan.EVENT, payload))
+                assert client.unpack(stream.recv(2)) == (lan.EVENT, b'B770'.ljust(960, b'\0'))
+                for _ in range(6):
+                    stream.send(client.pack(lan.EVENT, b'D770'.ljust(960, b'\0')))
+                assert not dashboard.image('/frame/1')
             stream.send(client.pack(lan.EVENT, payload))
             stream.send(b''.join(client.pack(lan.EVENT,p) for p in packets(data)))
             kind, reply = client.unpack(stream.recv(2))
@@ -168,3 +191,38 @@ def test_alpha_vision_text_only_stream(monkeypatch, tmp_path):
     finally:
         server.close()
         client.close()
+
+
+def test_paired_t206_split_record_slow_frame_and_next_jpeg(tmp_path):
+    import time
+    data = packets(fixture(tmp_path))
+    assert len(data) > 1
+    secret = bytes(range(32))
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1',0))
+        listener.listen()
+        worker = threading.Thread(target=lan.serve,args=(listener,'127.0.0.1',secret,True),daemon=True)
+        worker.start()
+        with socket.create_connection(listener.getsockname(), timeout=3) as sock:
+            stream = lan.Stream(sock)
+            nonce = bytes(range(16))
+            stream.send(lan.sign(secret,b'H'+nonce))
+            challenge = stream.recv(2)
+            assert lan.valid(secret,challenge,b'A'+nonce,65)
+            ch = lan.Channel(secret,challenge[1:33],False)
+            try:
+                stream.send(ch.pack(lan.LOCAL_VISION))
+                stream.send(ch.pack(lan.EVENT,b'T206'.ljust(960,b'\0')))
+                first = b''.join(ch.pack(lan.EVENT,p) for p in data)
+                second = b''.join(ch.pack(lan.EVENT,b'Jnext'+p[5:]) for p in data)
+                split = lan.MAX+93
+                stream.send(first[:split])
+                time.sleep(.678)
+                stream.send(first[split:]+second)
+                for key in (b'abcd',b'next'):
+                    event,body=ch.unpack(stream.recv(2))
+                    assert event==lan.EVENT and body[:6]==b'G'+key+b'\0'
+            finally:
+                ch.close()
+        worker.join(2)
+        assert not worker.is_alive()

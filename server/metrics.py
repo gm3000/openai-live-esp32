@@ -18,6 +18,30 @@ FORMAT = struct.Struct('<' + 'I'*len(FIELDS))
 NATURAL = FIELDS + 'actions mood planned displayed movements'.split()
 NATURAL_FORMAT = struct.Struct('<' + 'I'*len(NATURAL))
 FOLLOW = struct.Struct('<IIII')
+VISION_FIELDS = ('capture_ms', 'jpeg_ms', 'vision_send_ms', 'vision_wait_ms',
+                 'vision_slow', 'vision_expired', 'vision_late', 'vision_rejected',
+                 'vision_partial_reads', 'vision_reconnect_reason')
+VISION = struct.Struct('<10I')
+IMAGE_FIELDS = ('image_tx_frames', 'image_jpeg_bytes', 'image_packets',
+                'image_capture_us', 'image_encode_us', 'image_seal_us',
+                'image_tcp_us', 'image_send_us', 'image_replies',
+                'image_wait_us', 'image_open_us')
+IMAGE = struct.Struct('<11Q')
+AUDIO_FIELDS = ('rtp_sequence_gaps', 'rtp_reordered', 'rtp_late_dropped', 'rtp_buffer_dropped',
+                'rtp_playout_gaps', 'rtp_jitter_us', 'rtp_stalls', 'control_cycle_over_20ms',
+                'rx_queue_drops', 'vision_pressure')
+AUDIO = struct.Struct('<10I')
+RECOVERY_FIELDS = ('udp_packets', 'udp_max_gap_ms', 'udp_stalls', 'rtp_rejected',
+                   'reorder_wait_ms', 'playout_target_ms', 'plc_frames', 'plc_errors',
+                   'interruption_cuts', 'cut_packets', 'control_cycle_max_us')
+RECOVERY = struct.Struct('<11I')
+SUPPLY_FIELDS = ('rtp_expired_gaps', 'rtp_pressure_gaps', 'rtp_duplicates', 'udp_burst_packets',
+                 'supply_over_20ms', 'supply_over_60ms', 'supply_queued', 'supply_max_us',
+                 'decode_over_20ms', 'write_over_30ms', 'last_prime_ms', 'short_primes',
+                 'mic_samples', 'mic_near_full_scale_samples', 'voiced_samples',
+                 'decode_max_us', 'speaker_write_max_us', 'rx_queue_age_max_us',
+                 'decoded_near_full_scale_samples', 'audio_trial', 'trial_steps')
+SUPPLY = struct.Struct('<21I')
 LOG = logging.getLogger('stackchan.metrics')
 LOG.propagate = False
 
@@ -38,19 +62,39 @@ def record(**values):
 
 
 def receive(data, context=None, *, heartbeat=None):
-    fields, layout = (NATURAL, NATURAL_FORMAT) if data[:4] in (b'T093',b'T204',b'T205') else (FIELDS, FORMAT)
+    if len(data) != 960 or data[:4] not in (
+            b'T084', b'T093', b'T204', b'T205', b'T206', b'T207', b'T208', b'T209', b'T210', b'T211'):
+        return False
+    version = int(data[1:4])
+    fields, layout = (NATURAL, NATURAL_FORMAT) if version >= 93 else (FIELDS, FORMAT)
     end = 4 + layout.size
-    extra = tool_receipts.SIZE if data[:4] in (b'T204',b'T205') else 0
-    follow = data[:4] == b'T205'
-    used = end+extra+(FOLLOW.size if follow else 0)
-    if len(data) != 960 or data[:4] not in (b'T084',b'T093',b'T204',b'T205') or any(data[used:]):
+    extra = tool_receipts.SIZE if version >= 204 else 0
+    follow = version >= 205
+    used = end + extra + (FOLLOW.size if follow else 0)
+    values = dict(zip(fields, layout.unpack_from(data, 4)))
+    for since, names, fmt in ((206, VISION_FIELDS, VISION), (207, IMAGE_FIELDS, IMAGE),
+                              (208, AUDIO_FIELDS, AUDIO), (209, RECOVERY_FIELDS, RECOVERY),
+                              (210, SUPPLY_FIELDS, SUPPLY), (211, ('view',), struct.Struct('<I'))):
+        if version >= since:
+            values.update(zip(names, fmt.unpack_from(data, used)))
+            used += fmt.size
+    if any(data[used:]) or values.get('vision_reconnect_reason', 0) > 7:
+        return False
+    if version >= 211 and (values['view'] > 1 or (values['view'] and (
+            (values['busy'], values['peer'], values['tracking']) != (1, 1, 1)
+            or values['standby'] or values['audio_trial']))):
+        return False
+    if values.get('vision_pressure', 0) > 2 or values.get('reorder_wait_ms', 0) not in (0,40,80,120):
+        return False
+    if version >= 210 and (values['audio_trial'] > 5 or values['last_prime_ms'] > 420 or
+                           values['supply_over_60ms'] > values['supply_over_20ms'] or
+                           values['supply_queued'] > values['supply_over_20ms']):
         return False
     if extra:
         try:
             receipts = tool_receipts.unpack(data[end:end+extra])
         except ValueError:
             return False
-    values = dict(zip(fields, layout.unpack_from(data, 4)))
     if values['failure_stage'] >= len(STAGES) or values['attenuation'] > 127:
         return False
     values['rssi'] = -values.pop('attenuation')

@@ -33,9 +33,11 @@ struct RtpDecoder {
   void *user_data;
   RtpPending pending[RTP_REORDER_CAPACITY];
   uint16_t expected_sequence;
-  unsigned buffered;
+  unsigned buffered, wait_ms; /* Zero selects the default. */
   int started;
   uint32_t late_dropped, overflow_dropped, skipped;
+  uint32_t expired_gaps, pressure_gaps, duplicates;
+  int defer_expiry; /* Only while draining a bounded batch of UDP datagrams. */
 };
 
 struct RtpEncoder {

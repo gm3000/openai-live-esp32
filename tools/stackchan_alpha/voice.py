@@ -1,5 +1,8 @@
 """Stage the GPT-Live AI.AGENT entry on the pinned firmware copy."""
 from pathlib import Path
+import os
+import re
+import shutil
 
 def replace(name, before, after):
     p = Path(name)
@@ -31,13 +34,67 @@ replace(board, 'StackChanCamera* camera_;', 'StackChanCamera* camera_ = nullptr;
 replace(board, '        InitializeCamera();', '')
 audio = 'xiaozhi-esp32/main/'
 replace(audio+'audio/audio_codec.h', '    virtual void Start();', '''    virtual void Start();
+    // CoreS3 applies output_volume_ while opening the amp. Avoid the persistent
+    // SetOutputVolume path, including the HAL's write-and-restore option.
+    void EnableLiveOutput(int level) {
+        const int saved = output_volume_;
+        output_volume_ = level;
+        EnableOutput(true);
+        output_volume_ = saved;
+    }
+    virtual bool SetLiveVolume(int) { return false; }
     int ReadPCM(int16_t* p, int n) { return Read(p,n); }
     int WritePCM(const int16_t* p, int n) { return Write(p,n); }''')
 replace(audio+'boards/m5stack/core-s3/cores3_audio_codec.cc',
         'ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));',
         'if (esp_codec_dev_read(input_dev_, dest, samples * sizeof(int16_t)) != ESP_OK) return 0;')
+codec = audio+'boards/m5stack/core-s3/cores3_audio_codec.cc'
+replace(Path(codec).with_suffix('.h'), '    virtual void SetOutputVolume(int volume) override;', '''
+    virtual void SetOutputVolume(int volume) override;
+    bool SetLiveVolume(int level) override {
+        return output_enabled_ && level >= 0 && level <= 100 &&
+               esp_codec_dev_set_out_vol(output_dev_, level) == ESP_CODEC_DEV_OK;
+    }''')
+replace(codec, '#define TAG "CoreS3AudioCodec"', '''#define TAG "CoreS3AudioCodec"
+#include "esp_attr.h"
+// One writer (I2S TX ISR). No locks, allocation, logging or PSRAM from the ISR.
+static DRAM_ATTR uint32_t missed_tx;
+static bool IRAM_ATTR tx_queue_full(i2s_chan_handle_t, i2s_event_data_t*, void*) {
+    uint32_t n = __atomic_load_n(&missed_tx, __ATOMIC_RELAXED);
+    __atomic_store_n(&missed_tx, n + 1, __ATOMIC_RELAXED);
+    return false;
+}
+uint32_t alpha_tx_starvations() {
+    return __atomic_load_n(&missed_tx, __ATOMIC_RELAXED);
+}''')
+replace(codec, '    ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_));',
+        '''    i2s_event_callbacks_t events{};
+    events.on_send_q_ovf = tx_queue_full;
+    ESP_ERROR_CHECK(i2s_channel_register_event_callback(tx_handle_, &events, nullptr));
+    ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_));''')
+
+# Set both new builds and incremental builds, where sdkconfig overrides defaults.
+wifi = {'ESP_WIFI_STATIC_RX_BUFFER_NUM': 6, 'ESP_WIFI_DYNAMIC_RX_BUFFER_NUM': 12,
+        'ESP_WIFI_RX_BA_WIN': 6}
+for path in (Path('sdkconfig.defaults'), Path('sdkconfig')):
+    if not path.exists():
+        continue
+    text = path.read_text()
+    for key, value in wifi.items():
+        text, count = re.subn(rf'^CONFIG_{key}=\d+$', f'CONFIG_{key}={value}', text, flags=re.M)
+        if count != 1:
+            raise RuntimeError(f'Check {key} in {path}')
+    if text != path.read_text():
+        path.write_text(text)
 with open('sdkconfig.defaults.local','a') as f:
-    f.write('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n\nCONFIG_LIVE_ESP32_PLAYBACK_CORE_1=y\n')
+    f.write('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n\nCONFIG_LIVE_ESP32_PLAYBACK_CORE_1=y\nCONFIG_LWIP_UDP_RECVMBOX_SIZE=16\n')
+# IDF creates the live target after configuring main. Apply its public
+# definition at the end of the generated project's top-level CMakeLists.
+with Path('CMakeLists.txt').open('a') as project:
+    project.write('''
+idf_component_get_property(alpha_live_lib live COMPONENT_LIB)
+target_compile_definitions(${alpha_live_lib} PUBLIC LIVE_MAX_FUNCTION_TOOLS=10)
+''')
 p = Path('main/CMakeLists.txt')
 p.write_text(p.read_text().split('target_link_options(${COMPONENT_LIB} INTERFACE\n    -Wl,-u,live_esp32_init')[0]+'''
 set(root "$ENV{LIVE_SDK_ROOT}")
@@ -80,9 +137,14 @@ section('main/assets/assets.cpp', '    // Attempt to access singleton',
         '        mclog::tagError', lookup + '{\n')
 
 import json
-import os
 schema = Path(os.environ['LIVE_SDK_ROOT']) / 'server/alpha_motion.json'
-tools = json.dumps(json.loads(schema.read_text()), separators=(',', ':'))
+extra = json.loads(schema.with_name('alpha_agent.json').read_text())
+device = json.loads(schema.read_text()) + [extra['timer'], extra['view'], extra['volume']]
+# The broker supplies the full expression description after validating this profile.
+del next(tool for tool in device if tool['name']=='set_expression')['description']
+tools = json.dumps(device, separators=(',', ':'))
+if len(device)+1 != 10 or len(json.dumps([extra['photo'], *device], separators=(',', ':'))) > 4096:
+    raise RuntimeError('SDK client tools exceed wire budget')
 Path('main/alpha_face.hpp').write_text('constexpr char face_tools[] = R"tools(' + tools + ')tools";\n')
 
 # The worker exclusively owns one on-demand camera. No boot-time preview.
@@ -98,7 +160,31 @@ StackChanCamera* alpha_open_camera() {
 }
 ''')
 replace('main/hal/board/stackchan_camera.h', '    bool StreamCaptures();',
-        '    bool StreamCaptures();\n    bool ReadVisionFrame() { return CaptureFrame(false, 1); }')
+        '''    bool StreamCaptures();
+    bool ReadVisionFrame() { return CaptureFrame(false, 1); }
+    bool ReadGrayFrame(uint8_t *gray, size_t capacity) {
+        return gray && CaptureFrame(false, 1, gray, capacity);
+    }''')
+video = audio+'boards/common/esp_video'
+shutil.copyfile(Path(__file__).with_name('GrayPixels.hpp'), Path(video).with_name('GrayPixels.hpp'))
+replace(video+'.h', 'bool CaptureFrame(bool preview, int discard_frames);',
+        'bool CaptureFrame(bool preview, int discard_frames, uint8_t *gray=nullptr, size_t capacity=0);')
+replace(video+'.cc', '#include "esp_video.h"', '#include "esp_video.h"\n#include "GrayPixels.hpp"')
+replace(video+'.cc', 'bool EspVideo::CaptureFrame(bool preview, int discard_frames) {',
+        'bool EspVideo::CaptureFrame(bool preview, int discard_frames, uint8_t *gray, size_t capacity) {')
+replace(video+'.cc', '        if (i == discard_frames) {',
+        '''        if (i == discard_frames && gray) {
+            bool ok = false;
+            if (buf.index < mmap_buffers_.size() &&
+                (sensor_format_ == V4L2_PIX_FMT_YUYV || sensor_format_ == V4L2_PIX_FMT_UYVY)) {
+                const auto &mapped = mmap_buffers_[buf.index];
+                ok = alpha_vision::copy_luma(mapped.start, mapped.length, buf.bytesused,
+                    frame_.width, frame_.height, sensor_format_ == V4L2_PIX_FMT_UYVY, gray, capacity);
+            }
+            // Requeue on both success and failure, before starting software JPEG.
+            return ioctl(video_fd_, VIDIOC_QBUF, &buf) == 0 && ok;
+        }
+        if (i == discard_frames) {''')
 with p.open('a') as f:
     f.write('''
 target_sources(${COMPONENT_LIB} PRIVATE "${root}/tools/stackchan_alpha/vision.cpp")

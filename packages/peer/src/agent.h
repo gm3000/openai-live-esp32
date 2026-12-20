@@ -47,6 +47,7 @@ struct Agent {
   int remote_candidates_count;
 
   UdpSocket udp_sockets[2];
+  uint32_t udp_packets, udp_last_ms, udp_max_gap_ms, udp_stalls;
 
   Address host_addr;
   int b_host_addr;

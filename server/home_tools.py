@@ -46,15 +46,17 @@ def enabled(db, kind):
     )
 
 
+def _snapshot(db):
+    return dict(
+        enabled={k: enabled(db, k) for k in KINDS},
+        entries=[dict(r) for r in db.execute("SELECT * FROM entries ORDER BY id DESC")],
+    )
+
+
 def snapshot():
     with closing(connect()) as db:
         db.execute("BEGIN")
-        return dict(
-            enabled={k: enabled(db, k) for k in KINDS},
-            entries=[
-                dict(r) for r in db.execute("SELECT * FROM entries ORDER BY id DESC")
-            ],
-        )
+        return _snapshot(db)
 
 
 def validate(args):
@@ -129,7 +131,7 @@ def apply(db, args, web=False, expected=None):
     return dict(ok=True, id=num)
 
 
-def web_update(request):
+def web_update(request, *, include_state=False):
     if not isinstance(request, dict):
         raise ValueError()
     with closing(connect()) as db, db:
@@ -141,15 +143,19 @@ def web_update(request):
                 "INSERT OR REPLACE INTO settings VALUES(?,?)",
                 (request["kind"], request["enabled"]),
             )
-            return dict(ok=True)
-        request = request.copy()
-        expected = request.pop("updated", None)
-        if request.get("op") != "add" and type(expected) is not int:
-            raise ValueError()
-        try:
-            return apply(db, request, True, expected)
-        except sqlite3.IntegrityError:
-            return dict(error="duplicate")
+            result = dict(ok=True)
+        else:
+            request = request.copy()
+            expected = request.pop("updated", None)
+            if request.get("op") != "add" and type(expected) is not int:
+                raise ValueError()
+            try:
+                result = apply(db, request, True, expected)
+            except sqlite3.IntegrityError:
+                return dict(error="duplicate")
+        if include_state and "error" not in result:
+            result["state"] = _snapshot(db)
+        return result
 
 
 def household(args, token, cancelled, versions):
@@ -388,3 +394,65 @@ class Calls:
         return json.dumps(dict(type="response.item.create", item=item)), json.dumps(
             dict(type="response.create")
         )
+
+
+class DirectHome:
+    """Single owner for paired Alpha 7 calls. Never relay a late Sideband copy."""
+
+    def __init__(self, sid):
+        self.sid = sid
+        self.scope = None
+        self.versions = {}
+        self.expires = 0
+
+    def reply(self, packet):
+        now = time.monotonic()
+        try:
+            if len(packet) != 960 or packet[:4] != b'H763':
+                raise ValueError()
+            cid = packet[4:69].rstrip(b'\0').decode('ascii')
+            did = packet[69:198].rstrip(b'\0').decode('ascii')
+            raw = packet[198:].rstrip(b'\0')
+            if (not valid_id(cid) or not valid_id(did) or len(cid) > 64
+                    or len(did) > 128 or len(raw) > 512):
+                raise ValueError()
+            text = raw.decode('utf8')
+            kind, op, _, _ = validate(json.loads(text))
+        except (ValueError, TypeError, RecursionError):
+            return self.pack(dict(error='invalid_request'))
+
+        scope = (did, kind)
+        if scope != self.scope or now >= self.expires:
+            self.versions.clear()
+        self.scope = scope
+        tool_receipts.history.start('host_home', cid, now)
+        token = hashlib.sha256((self.sid + '|' + cid).encode()).hexdigest()
+        result = run('host_home', text, token, lambda: time.monotonic()-now > .65,
+                     self.versions.copy())
+        self.versions.clear()
+        if 'items' in result:
+            items = result['items']
+            versions = {r['id']: r.pop('updated') for r in items}
+            if not items:
+                result['status'] = 'no_match'
+            while len(self.encode(result)) > 954 and items:
+                result['more'] = True
+                items.pop()
+            self.versions = {r['id']: versions[r['id']] for r in items}
+            self.expires = now + 25
+        ok = 'error' not in result
+        tool_receipts.history.finish(cid, '完成' if ok else '失败', time.monotonic(), kind+'.'+op)
+        print('LAN home', kind, op, result.get('error', 'ok'),
+              'ms', round((time.monotonic()-now)*1000), flush=True)
+        return self.pack(result)
+
+    @staticmethod
+    def encode(result):
+        return json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode()
+
+    @classmethod
+    def pack(cls, result):
+        body = cls.encode(result)
+        if len(body) > 954:
+            return cls.pack(dict(error='result_too_large'))
+        return (b'R763' + bytes(['error' not in result]) + body).ljust(960, b'\0')

@@ -94,3 +94,44 @@ def test_tracking_tool(enabled):
         assert req[:1] == b'T' and json.loads(req[5:].rstrip(b'\0')) == args
         b.send((b'R'+req[1:5]+b'ok').ljust(960,b'\0'))
         assert json.loads(tools.poll()[0])['output']=='ok'
+
+
+def test_windowed_slow_jpeg_and_late_fragment(monkeypatch):
+    image = b'x'*1400
+    monkeypatch.setattr(vision, 'decode_jpeg', lambda data: data)
+    t=vision.Tracker(lambda data: (1,11,12))
+    t.windowed=True
+    def packet(i):
+        return (b'Jabcd'+bytes([i])+len(image).to_bytes(2,'big')+
+                image[i*952:(i+1)*952]).ljust(960,b'\0')
+    try:
+        t.feed(packet(0),0)
+        t.poll(.51)
+        t.feed(packet(1),.678)
+        t.work[2].result(timeout=1)
+        assert t.poll(.74)[:6]==b'Gabcd\x01'
+        t.feed(packet(0),1)
+        t.feed(packet(1),2.25)
+        assert not t.work and not t.image
+    finally:
+        t.close()
+
+
+def test_windowed_detector_keeps_only_latest_pending_frame():
+    gate=threading.Event()
+    t=vision.Tracker(lambda data: (int(gate.wait(2)),data[0],1))
+    t.windowed=True
+    try:
+        for i in range(3):
+            for packet in packets(bytes([i])*19200,bytes([i])*4):
+                t.feed(packet,i*.2)
+        assert t.frames==1 and t.expired==1
+        gate.set()
+        t.work[2].result(timeout=1)
+        assert t.poll(.7)[1:5]==bytes(4)
+        t.work[2].result(timeout=1)
+        assert t.poll(.8)[1:8]==bytes([2]*4+[1,0,2])
+        assert t.frames==2 and not t.work and not t.pending
+    finally:
+        gate.set()
+        t.close()

@@ -41,9 +41,59 @@ public:
                     uint32_t(now_ms - started_) >= delay_ms_);
   }
   void clear() { size = 0; }
+  void retarget(unsigned ms) {
+    if (!size && valid_delay(ms))
+      delay_ms_ = ms;
+  }
+  // Every restart, including one detected after decoding, passes through here.
+  // Latch the new target before appending the first samples. Once filling,
+  // later jitter polls must not move the goalpost for this batch.
+  bool prime(const int16_t *input, size_t samples, uint32_t now_ms, unsigned ms) {
+    if (!size)
+      retarget(ms);
+    return append(input, samples, now_ms);
+  }
 
 private:
   uint32_t started_ = 0;
   unsigned delay_ms_;
+};
+// Increase quickly on jitter, decay one step after 4 s of quiet polls.
+// The PCM target changes at priming boundaries, never by dropping live speech.
+struct AdaptiveAudio {
+  unsigned wait = 40, quiet = 0;
+  uint32_t late = 0;
+  void poll(uint32_t jitter_us, uint32_t late_count) {
+    unsigned target = late_count != late || jitter_us >= 24000 ? 120 :
+                      jitter_us >= 10000 ? 80 : 40;
+    late = late_count;
+    if (target >= wait) {
+      wait = target;
+      quiet = 0;
+    } else if (++quiet >= 16) {
+      wait -= 40;
+      quiet = 0;
+    }
+  }
+  static unsigned reserve(unsigned wait_ms) {
+    return wait_ms >= 120 ? 280 : wait_ms >= 80 ? 240 : 160;
+  }
+  static unsigned conceal(uint32_t gap, size_t previous, unsigned queued) {
+    return gap <= 2 && previous == 480 && queued < 12 ? gap : 0;
+  }
+};
+
+// Time from completion of the last write to availability of the next PCM.
+// Excludes the expected blocking duration of the I2S write itself.
+struct SupplyGap {
+  uint32_t us;
+  bool queued;
+  static SupplyGap measure(int64_t written, int64_t received, int64_t ready) {
+    if (!written || ready <= written)
+      return {};
+    const auto elapsed = uint64_t(ready - written);
+    return {uint32_t(elapsed > UINT32_MAX ? UINT32_MAX : elapsed),
+            received <= written};
+  }
 };
 } // namespace live_audio

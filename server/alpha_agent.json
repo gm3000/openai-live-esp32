@@ -1,0 +1,83 @@
+{
+  "photo": {
+    "type": "function",
+    "name": "capture_photo",
+    "description": "Capture a fresh photo from the device's front-facing camera. Use for questions about what the user is showing, objects, or visible text. This is a single snapshot, not a continuous view.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "strict": true
+  },
+  "timer": {
+    "type": "function",
+    "name": "countdown",
+    "description": "Screen timer. Start 1..5999 seconds, else 0.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "start",
+            "pause",
+            "resume",
+            "cancel",
+            "status"
+          ]
+        },
+        "seconds": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "op",
+        "seconds"
+      ],
+      "additionalProperties": false
+    },
+    "strict": true
+  },
+  "view": {
+    "type": "function",
+    "name": "set_view",
+    "description": "Switch on-demand VIEW only on explicit permission. No image on enable.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"}
+      },
+      "additionalProperties": false,
+      "required": ["enabled"]
+    },
+    "strict": true
+  },
+  "volume": {
+    "type": "function",
+    "name": "set_volume",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "op": {"type":"string","enum":["get","set","up","down"]},
+        "value": {"type":"integer","minimum":0,"maximum":100}
+      },
+      "additionalProperties": false,
+      "required": ["op","value"]
+    },
+    "strict": true
+  },
+  "home": {
+    "type": "function",
+    "name": "host_home",
+    "description": "Paired household tool",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+      "required": []
+    },
+    "strict": true
+  }
+}

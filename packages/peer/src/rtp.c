@@ -140,9 +140,11 @@ void rtp_decoder_flush(RtpDecoder *d, uint32_t now_ms) {
       if (age > oldest_age)
         oldest_age = age;
     }
-    if (!next || (distance && oldest_age < RTP_REORDER_WAIT_MS))
+    if (!next || (distance && (d->defer_expiry ||
+        oldest_age < (d->wait_ms ? d->wait_ms : RTP_REORDER_WAIT_MS))))
       return;
     d->skipped += distance;
+    d->expired_gaps += distance;
     d->expected_sequence = next->sequence + 1;
     --d->buffered;
     rtp_decoder_decode(d, next->packet, next->size);
@@ -182,6 +184,7 @@ int rtp_decoder_push(RtpDecoder *d, const uint8_t *packet, size_t size,
       continue;
     }
     if (p->sequence == sequence) {
+      ++d->duplicates;
       ++d->late_dropped;
       return 1;
     }
@@ -197,12 +200,14 @@ int rtp_decoder_push(RtpDecoder *d, const uint8_t *packet, size_t size,
      * rest of a recovered network burst. Keep the same allocation bound and
      * never deliver a farther packet ahead of a nearer one. */
     if (delta < nearest_delta) {
+      d->pressure_gaps += delta;
       d->skipped += delta;
       d->expected_sequence = sequence + 1;
       rtp_decoder_decode(d, packet, size);
       rtp_decoder_flush(d, now_ms);
       return 0;
     }
+    d->pressure_gaps += nearest_delta;
     d->skipped += nearest_delta;
     d->expected_sequence = nearest->sequence + 1;
     --d->buffered;

@@ -7,10 +7,18 @@
 #include "StandaloneWifi.hpp"
 #include "Relay.hpp"
 #include "vision.hpp"
+#include "ToolReceipts.hpp"
+#include "LiveFeedback.hpp"
+#include "VolumeTool.hpp"
+#include "live.h"
+#include "ViewConsent.hpp"
+#include "../../examples/stackchan/main/ExpressionTool.hpp"
+#include "../../examples/stackchan/main/CountdownDrawing.hpp"
 #include "../../examples/stackchan/main/Motion.hpp"
 #include "../../examples/stackchan/main/Tracking.hpp"
 #include "../../examples/stackchan/main/Lights.hpp"
 #include <atomic>
+#include <mutex>
 #include "../../examples/stackchan/main/FaceDrawing.hpp"
 #include "../../examples/stackchan/main/StatusIcons.hpp"
 #include "alpha_face.hpp"
@@ -19,12 +27,19 @@ LV_FONT_DECLARE(stackchan_zh);
 extern "C" esp_err_t __wrap_nvs_flash_erase() { return ESP_ERR_NOT_SUPPORTED; }
 extern "C" esp_err_t __wrap_nvs_flash_erase_partition(const char *) { return ESP_ERR_NOT_SUPPORTED; }
 
+uint32_t alpha_tx_starvations();
 namespace {
-constexpr char tag[] = "Alpha6";
+constexpr char tag[] = "Alpha7.8.3";
+static_assert(LIVE_MAX_FUNCTION_TOOLS == 10);
 AudioCodec *codec;
+std::mutex volume_lock;
+alpha_voice::Volume speaker_volume;
+std::atomic<int> show_volume{-1};
 enum Action { None, Start, Stop, Back };
 std::atomic<Action> pending{None};
-lv_obj_t *start, *stop, *back, *actions, *tracking, *eye;
+lv_obj_t *start, *stop, *back, *actions, *tracking, *eye, *view_label;
+lv_obj_t *motion_message;
+std::atomic<const char *> pending_hint{nullptr};
 
 esp_err_t connect_session(void *, const char *offer, size_t length, char *answer,
                           size_t capacity, size_t *received, bool (*cancelled)()) {
@@ -42,14 +57,36 @@ esp_err_t connect_session(void *, const char *offer, size_t length, char *answer
 esp_err_t open_audio(void *) {
     if (codec->input_sample_rate() != 24000 || codec->output_sample_rate() != 24000 ||
         codec->input_channels() != 2 || !codec->input_reference()) return ESP_ERR_NOT_SUPPORTED;
-    codec->EnableOutput(true);
+    std::lock_guard<std::mutex> guard(volume_lock);
+    const int base = codec->output_volume();
+    const int level = speaker_volume.open(base);
+    if (codec->output_enabled() && !codec->SetLiveVolume(level)) return ESP_FAIL;
+    codec->EnableLiveOutput(level);
+    ESP_LOGI(tag, "Live speaker base=%d level=%d", base, level);
     codec->EnableInput(true);
     return ESP_OK;
 }
 
 void close_audio(void *) {
+    std::lock_guard<std::mutex> guard(volume_lock);
+    show_volume = -1;
     codec->EnableInput(false);
     codec->EnableOutput(false);
+}
+
+esp_err_t set_volume(const char *args, char *out, size_t cap, bool (*cancelled)(void *), void *token) {
+    std::lock_guard<std::mutex> guard(volume_lock);
+    if (!out || cap < 64) return ESP_ERR_INVALID_ARG;
+    if (!cancelled || cancelled(token) || !stackchan::face::chat_active || !codec->output_enabled()) {
+        snprintf(out,cap,"Live audio inactive. Do not retry.");
+        return ESP_ERR_INVALID_STATE;
+    }
+    const bool ok = speaker_volume.run(args,out,cap,[&](int level) {
+        return !cancelled(token) && codec->SetLiveVolume(level);
+    });
+    if (ok) show_volume = speaker_volume.level;
+    ESP_LOGI(tag,"Volume ok=%d level=%d",ok,speaker_volume.level);
+    return ok ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t capture(void *, int16_t *pcm, size_t count) {
@@ -106,6 +143,82 @@ void actions_off() {
     ++stackchan::tracking::epoch;
 }
 
+esp_err_t set_view(const char *args, char *out, size_t cap, bool (*cancelled)(void *), void *token) {
+    bool enable = false;
+    if (!out || cap < 128 || !face::parse_enabled(args, enable)) return ESP_ERR_INVALID_ARG;
+    auto &view = hybrid::view;
+    if (!enable) {
+        view.stop();
+        alpha_vision::notify_receipt();
+        snprintf(out, cap, "VIEW off. Tracking unchanged. Use local get_visual_context if tracking.");
+        return ESP_OK;
+    }
+    // The model must request the switch. The last user utterance can veto it,
+    // but a transcript by itself never opens the camera or grants access.
+    live_transcript_t captions{};
+    live_esp32_transcripts(&captions);
+    const char *latest = "";
+    for (unsigned i = captions.count; i; --i) {
+        if (captions.blocks[i-1].speaker == LIVE_SPEAKER_USER) {
+            latest = captions.blocks[i-1].text;
+            break;
+        }
+    }
+    const char *reason = !face::chat_active ? "inactive" :
+        !stackchan::tracking::available ? "unavailable" :
+        !cancelled || cancelled(token) ? "cancelled" :
+        view.begin(uint32_t(esp_timer_get_time()/1000), latest);
+    if (reason) {
+        ESP_LOGI(tag, "VIEW rejected=%s", reason);
+        snprintf(out, cap, "VIEW rejected (%s). Do not retry. Ask for 打开看物模式 separately if off.", reason);
+        return ESP_ERR_INVALID_STATE;
+    }
+    actions_off();
+    if (!alpha_vision::enable(true) || !face::chat_active || cancelled(token) || !view.ready()) {
+        view.stop();
+        snprintf(out, cap, "VIEW cancelled. Do not retry.");
+        return ESP_ERR_INVALID_STATE;
+    }
+    snprintf(out, cap, "VIEW requested. Eyes only. Wait for orange VIEW. No photo.");
+    return ESP_OK;
+}
+
+lv_obj_t *clock_panel, *face_panel, *preview_panel;
+hybrid::Countdown::Display timer_state{};
+bool flashing;
+uint8_t *preview;
+uint32_t preview_at;
+
+void show_content(uint32_t now, bool live) {
+    using Clock = hybrid::Countdown;
+    const auto clock = hybrid::countdown.read(esp_timer_get_time()/1000);
+    const bool flash = clock.phase==Clock::Finished && (now/650)%2;
+    if (clock.seconds!=timer_state.seconds || clock.phase!=timer_state.phase ||
+        clock.total!=timer_state.total || flash!=flashing) {
+        timer_state=clock;
+        flashing=flash;
+        lv_obj_invalidate(clock_panel);
+    }
+    auto *next=alpha_vision::take_preview();
+    if (preview && (next || !live || now-preview_at>=2000)) {
+        lv_obj_delete(preview_panel);
+        preview_panel=nullptr;
+        alpha_vision::release_preview(preview);
+        preview=nullptr;
+    }
+    if (next && live) {
+        preview=next;
+        preview_at=now;
+        preview_panel=lv_canvas_create(lv_obj_get_parent(face_panel));
+        lv_canvas_set_buffer(preview_panel,preview,320,240,LV_COLOR_FORMAT_RGB565);
+        lv_obj_remove_flag(preview_panel,LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_move_to_index(preview_panel,0);
+    } else if (next) alpha_vision::release_preview(next);
+    lv_obj_set_flag(face_panel,LV_OBJ_FLAG_HIDDEN,preview || clock.total);
+    lv_obj_set_flag(clock_panel,LV_OBJ_FLAG_HIDDEN,preview || !clock.total);
+    if (clock.total) lv_obj_set_y(clock_panel,43+drawer.offset*21/64);
+}
+
 void draw_icon(lv_event_t *e) {
     lv_area_t area;
     if (lv_event_get_target(e) == motion_icon) {
@@ -143,6 +256,12 @@ void swipe(lv_event_t *e) {
         pressed = pos;
         return;
     }
+    if (lv_event_get_code(e)==LV_EVENT_LONG_PRESSED) {
+        if (timer_state.total && !preview && pressed.y>=56 && pressed.y<150 &&
+            std::abs(pos.y-pressed.y)<12 && std::abs(pos.x-pressed.x)<12)
+            hybrid::countdown.cancel();
+        return;
+    }
     auto now = uint32_t(esp_timer_get_time()/1000);
     if (pressed.y - pos.y > 28) drawer.reveal(now);
     else if (pos.y - pressed.y > 28) drawer.open = false;
@@ -166,7 +285,15 @@ void screen_init() {
     auto *screen = lv_obj_create(nullptr);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x090d16), 0);
-    features.init(screen, &lv_font_montserrat_24);
+    face_panel = face::FaceDrawing::box(screen,320,240,0,false);
+    features.init(face_panel, &lv_font_montserrat_24);
+    clock_panel = face::FaceDrawing::box(screen,320,104,0,false);
+    lv_obj_add_flag(clock_panel,LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(clock_panel,[](lv_event_t *e) {
+        lv_area_t area;
+        lv_obj_get_coords(clock_panel,&area);
+        face::draw_countdown(e,area,timer_state,flashing);
+    },LV_EVENT_DRAW_MAIN,nullptr);
     icon = face::FaceDrawing::box(screen, 44, 36, 0, false);
     lv_obj_add_event_cb(icon, draw_icon, LV_EVENT_DRAW_MAIN, nullptr);
     eye = face::FaceDrawing::box(screen, 44, 36, 0, false);
@@ -177,10 +304,19 @@ void screen_init() {
     lv_obj_set_x(motion_icon, 92);
     lv_obj_add_flag(motion_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(motion_icon, draw_icon, LV_EVENT_DRAW_MAIN, nullptr);
+    view_label = label(screen, &lv_font_montserrat_16, "VIEW", 0xffa538);
+    lv_obj_align(view_label, LV_ALIGN_TOP_MID, 0, 9);
+    lv_obj_add_flag(view_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(view_label, [](lv_event_t *) {
+        if (face::chat_active && alpha_vision::enabled()) hybrid::view.shown();
+    }, LV_EVENT_DRAW_MAIN_END, nullptr);
     wifi_icon = label(screen, &lv_font_montserrat_16, LV_SYMBOL_WIFI, face::grey);
     lv_obj_set_pos(wifi_icon, 208, 9);
     power = label(screen, &lv_font_montserrat_16, "", face::grey);
     lv_obj_align(power, LV_ALIGN_TOP_RIGHT, -10, 9);
+    motion_message = label(screen, &stackchan_zh, "", face::amber);
+    lv_obj_align(motion_message, LV_ALIGN_TOP_MID, 0, 37);
+    lv_obj_add_flag(motion_message, LV_OBJ_FLAG_HIDDEN);
     caption = label(screen, &stackchan_zh, "", 0xffe5ca);
     lv_obj_set_width(caption, 304);
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
@@ -191,6 +327,7 @@ void screen_init() {
     touch = face::FaceDrawing::box(screen, 320, 240, 0, false);
     lv_obj_add_flag(touch, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(touch, swipe, LV_EVENT_PRESSED, nullptr);
+    lv_obj_add_event_cb(touch, swipe, LV_EVENT_LONG_PRESSED, nullptr);
     lv_obj_add_event_cb(touch, swipe, LV_EVENT_RELEASED, nullptr);
     controls = face::FaceDrawing::box(screen, 320, 58, 0, false);
     back = button(controls, "返回", -104, 0x36465b);
@@ -257,6 +394,18 @@ void render(const live_esp32_status_t &s, bool wifi) {
     const bool ready = stackchan::motor_ready();
     const bool allowed = alpha_motion::can_toggle(live, wifi, s.muted, ready);
     face::chat_active = face::can_react(live && wifi, s.standby, s.muted);
+    static uint32_t message_at;
+    const char *notice = pending_hint.exchange(nullptr);
+    const int volume = show_volume.exchange(-1);
+    if ((notice || volume >= 0) && face::chat_active) {
+        if (notice) lv_label_set_text(motion_message, notice);
+        else lv_label_set_text_fmt(motion_message, "音量 %d%%", volume);
+        lv_obj_remove_flag(motion_message, LV_OBJ_FLAG_HIDDEN);
+        message_at = now;
+    } else if ((!face::chat_active || now-message_at >= 3500) &&
+               !lv_obj_has_flag(motion_message, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(motion_message, LV_OBJ_FLAG_HIDDEN);
+    }
     if (face::gestures_enabled && (!allowed || (s.standby && !face::gestures_enabled.manual())))
         actions_off();
     static face::Listening listening;
@@ -292,6 +441,8 @@ void render(const live_esp32_status_t &s, bool wifi) {
     anim.tick(now, face::speaker.take(), live, connecting, s.standby, s.tool_busy, esp_random());
     const bool delta = changed && s.transcript_has_text && live;
     const bool user = delta && s.transcript_speaker == LIVE_SPEAKER_USER;
+    if (!face::chat_active) hybrid::view.stop();
+    else if (user && transcript.last_speaker == LIVE_SPEAKER_USER) hybrid::view.user_at = now;
     const bool output = (delta && !user) || anim.mode == face::Mode::Speaking;
     static uint32_t last_user;
     if (user) last_user = now;
@@ -313,8 +464,15 @@ void render(const live_esp32_status_t &s, bool wifi) {
         unsigned(mood) | ((blend.amount+1) << 9) : 0;
     drawer.tick(now, lv_obj_has_state(actions, LV_STATE_PRESSED) || lv_obj_has_state(touch, LV_STATE_PRESSED) || lv_obj_has_state(tracking, LV_STATE_PRESSED));
     alpha_vision::update(wifi, s.busy, live, anim.mode == face::Mode::Speaking,
-                         unsigned(mood), s.playout_rebuffers);
+                         unsigned(mood), s.playout_rebuffers, s.rtp_playout_gaps,
+                         s.rtp_stalls, s.control_cycle_over_20ms);
     const auto gaze = alpha_vision::eyes(now);
+    if (!gaze.enabled && hybrid::view.indicator()) hybrid::view.stop();
+    const bool watching = hybrid::view.indicator();
+    if (watching == lv_obj_has_flag(view_label, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_flag(view_label, LV_OBJ_FLAG_HIDDEN, !watching);
+        ESP_LOGI(tag, "VIEW indicator=%d", watching);
+    }
     auto next_eye = face::eye_icon(gaze.enabled, gaze.locked);
     const bool on = allowed && face::gestures_enabled;
     const char *action_text = !ready ? "不可用" : !live || !wifi ? "未接通" :
@@ -337,7 +495,8 @@ void render(const live_esp32_status_t &s, bool wifi) {
     static int dx, dy;
     dx += std::clamp((gaze.locked ? gaze.x : anim.gaze)-dx,-4,4);
     dy += std::clamp((gaze.locked ? gaze.y : anim.lift)-dy,-4,4);
-    features.draw(anim, mood, live && !s.standby ? blend.amount : 100, now,
+    show_content(now,live);
+    if (!timer_state.total && !preview) features.draw(anim, mood, live && !s.standby ? blend.amount : 100, now,
                   dx, dy, active ? expression.direction(now) : face::Gaze::Auto, drawer.offset * 27 / 64,
                   connecting, s.standby, false);
     auto next = face::agent_icon(live, connecting, s.webrtc_lost, s.muted, anim.mode, now - live_since);
@@ -353,6 +512,7 @@ void render(const live_esp32_status_t &s, bool wifi) {
     lv_obj_set_flag(actions, LV_OBJ_FLAG_HIDDEN, !s.busy);
     lv_obj_set_state(actions, LV_STATE_DISABLED, !allowed);
     lv_obj_set_state(start, LV_STATE_DISABLED, !wifi);
+    lv_obj_set_state(back, LV_STATE_DISABLED, timer_state.total!=0);
 }
 
 }
@@ -363,21 +523,46 @@ extern "C" void gpt_live_run() {
     ESP_ERROR_CHECK(codec ? ESP_OK : ESP_ERR_NOT_FOUND);
     static live_esp32_config_t cfg{};
     cfg.tools_json = face_tools;
-    cfg.execute_tool = stackchan::execute_tool;
+    cfg.responses_web_search = true;
+    cfg.capture_photo = alpha_vision::snapshot;
+    cfg.tool_finished = [](const char *id,const char *name,bool ok,const char *detail,uint32_t us) {
+        hybrid::receipts.add(id,name,ok,detail,us);
+        if (name && !strcmp(name,"set_expression"))
+            pending_hint.store(alpha_voice::motion_hint(detail));
+        alpha_vision::notify_receipt();
+    };
+    cfg.execute_tool = [](void *ctx,const char *name,const char *args,char *out,size_t cap,
+                          bool (*cancelled)(void *),void *token) -> esp_err_t {
+        if (!strcmp(name,"set_view")) return set_view(args,out,cap,cancelled,token);
+        if (!strcmp(name,"set_volume")) return set_volume(args,out,cap,cancelled,token);
+        if (strcmp(name,"countdown"))
+            return stackchan::execute_tool(ctx,name,args,out,cap,cancelled,token);
+        if (!face::chat_active || !cancelled || cancelled(token)) return ESP_ERR_INVALID_STATE;
+        bool ok=hybrid::countdown.request(args,esp_timer_get_time()/1000,out,cap);
+        ESP_LOGI(tag,"Countdown accepted=%d",ok);
+        return ok ? ESP_OK : ESP_ERR_INVALID_ARG;
+    };
     cfg.sideband_tool = [](const char *name) {
+        if (!strcmp(name,"host_home")) return true;
+        if (!strcmp(name,"get_current_view"))
+            return hybrid::view.permitted() && alpha_vision::enabled() && face::chat_active.load();
         return !strcmp(name, "get_visual_context") && alpha_vision::enabled();
     };
     cfg.model = "gpt-live-1.1";
-    cfg.instructions = "StackChan Alpha 6 motion";
+    cfg.instructions = "StackChan Alpha 7 volume";
     cfg.responses_model = "gpt-6-luna";
     cfg.wake_on_speech = true;
     cfg.idle_timeout_s = 30;
     cfg.playout_buffer_ms = hybrid::ReserveMs;
+    cfg.adaptive_audio = true;
     cfg.create_session = connect_session;
     cfg.audio_open = open_audio;
     cfg.audio_close = close_audio;
     cfg.read = capture;
     cfg.write = play;
+    cfg.output_starvations = [](void *) { return alpha_tx_starvations(); };
+    cfg.starvation_threshold = 2; // Count a single missed 10 ms slice without a full restart.
+    cfg.external_audio_metrics = true;
     ESP_ERROR_CHECK(live_esp32_init(&cfg));
     stackchan::init();
     alpha_vision::init();
@@ -393,8 +578,13 @@ extern "C" void gpt_live_run() {
             alpha_vision::enable(false);
             if (wifi && !s.busy) ESP_ERROR_CHECK_WITHOUT_ABORT(live_esp32_start());
             break;
-        case Stop: actions_off(); stackchan::cancel_motion(); live_esp32_stop(); break;
-        case Back: if (!s.busy) esp_restart(); break;
+        case Stop:
+            alpha_vision::enable(false);
+            actions_off();
+            stackchan::cancel_motion();
+            live_esp32_stop();
+            break;
+        case Back: if (!s.busy && !hybrid::countdown.read(esp_timer_get_time()/1000).total) esp_restart(); break;
         default: break;
         }
         if (was_busy && !s.busy) stackchan::cancel_motion();

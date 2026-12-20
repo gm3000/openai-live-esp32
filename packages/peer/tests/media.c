@@ -97,6 +97,39 @@ static void close_media(Media *m) {
   srtp_dealloc(m->outgoing);
   udp_socket_close(&m->sender);
 }
+static void burst(void) {
+  Media m = make_media();
+  uint8_t p[128];
+  rtp(p, 100, 123);
+  receive_packet(&m, p, 15, 0, 0);
+  rtp(p, 102, 123);
+  receive_packet(&m, p, 15, 0, 0);
+  CHECK(delivered == 1 && m.pc->decoder.buffered == 1);
+  // Emulate an owner task waking after a deadline with 101 in the socket.
+  for (unsigned i = 0; i < RTP_REORDER_CAPACITY; ++i)
+    if (m.pc->decoder.pending[i].size) m.pc->decoder.pending[i].arrived_ms -= 200;
+  const unsigned seq[] = {101, 103, 104, 105, 106, 107};
+  for (unsigned i = 0; i < 6; ++i) {
+    int size = 15;
+    rtp(p, seq[i], 123);
+    CHECK(srtp_protect(m.outgoing, p, &size) == srtp_err_status_ok);
+    CHECK(udp_socket_sendto(&m.sender, &m.target, p, size) == size);
+  }
+  CHECK(!peer_connection_loop_burst(m.pc));
+  CHECK(delivered >= 3 && delivered <= 6 && !m.pc->decoder.defer_expiry);
+  for (int i = 0; i < 6; ++i)
+    CHECK(!peer_connection_loop_burst(m.pc));
+  CHECK(delivered == 8 && !m.pc->decoder.skipped);
+  rtp(p, 109, 123);
+  receive_packet(&m, p, 15, 0, 0);
+  for (unsigned i = 0; i < RTP_REORDER_CAPACITY; ++i)
+    if (m.pc->decoder.pending[i].size) m.pc->decoder.pending[i].arrived_ms -= 200;
+  CHECK(!peer_connection_loop_burst(m.pc));
+  PeerConnectionStats stats;
+  peer_connection_get_stats(m.pc, &stats);
+  CHECK(delivered == 9 && stats.rtp_expired_gaps == 1 && !stats.rtp_pressure_gaps);
+  close_media(&m);
+}
 static void poison(int mode) {
   Media m = make_media();
   uint8_t p[128];
@@ -314,6 +347,7 @@ int main(int argc, char **argv) {
   else {
     for (int i = 0; i < 4; ++i)
       poison(i);
+    burst();
     source_churn();
     compound_padding();
     receive_lengths();

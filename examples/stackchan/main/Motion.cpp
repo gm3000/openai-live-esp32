@@ -476,8 +476,13 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     path = face::gesture_path(gesture, {start_y, start_p}, yaw_zero, pitch_zero,
                               servo_min, servo_max, amplitude, verify_nod);
     if (!path.count) {
+#ifdef STACKCHAN_ALPHA
+      snprintf(out, cap, "Face only. Gesture skipped: travel limit. Measured yaw=%.2f pitch=%.2f deg. "
+               "Suggest saying 请回正. Do not retry or auto-center.", current_yaw, current_pitch);
+#else
       snprintf(out, cap, "Face only. Gesture skipped: travel limit. Measured yaw=%.2f pitch=%.2f deg. Do not retry or auto-center.",
                current_yaw, current_pitch);
+#endif
       return ESP_OK;
     }
   } else {
@@ -513,6 +518,8 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
             !stopped() && torque(2, true);
 #ifdef STACKCHAN_ALPHA
   const bool skip_stationary = follow != nullptr;
+  const int yaw_origin = start_y;
+  int left = start_y, right = start_y;
 #else
   constexpr bool skip_stationary = false;
 #endif
@@ -551,6 +558,12 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     }
     settle_timeout = ok && settled < 3;
     ok = ok && settled >= 3;
+#ifdef STACKCHAN_ALPHA
+    if (gesture == face::Gesture::Shake && ok) {
+      if (i == 0) left = yaw.position;
+      if (i == 1) right = yaw.position;
+    }
+#endif
 #ifdef STACKCHAN_FACE
     if (verify_nod && ok) {
       if (i == 0) bottom = pitch.position;
@@ -591,6 +604,13 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   if (acting) {
 #ifdef STACKCHAN_FACE
     tracking::yield_head();
+#ifdef STACKCHAN_ALPHA
+    if (gesture == face::Gesture::Shake &&
+        !face::shake_complete(yaw_origin, left, right, yaw.position)) {
+      snprintf(out, cap, "Shake incomplete. Torque released. Do not retry or auto-center.");
+      return ESP_FAIL;
+    }
+#endif
     if (verify_nod) {
       vTaskDelay(pdMS_TO_TICKS(150));
       if (stopped()) {

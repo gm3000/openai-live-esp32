@@ -57,6 +57,8 @@ class Tracker:
         self.detector = detector
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='vision')
         self.work = None
+        self.windowed = False
+        self.pending = None
         self.reset()
         self.frames = self.hits = self.errors = self.expired = 0
 
@@ -64,6 +66,13 @@ class Tracker:
         self.key = None
         self.image = bytearray()
         self.started = 0
+
+    def revoke_shared(self):
+        # Never let work queued before a VIEW-off boundary grant access again.
+        self.reset()
+        self.pending = None
+        self.work_shared = self.shared = False
+        self.frame = None
 
     def feed(self, packet, now):
         if len(packet) != 960 or packet[:1] not in (b'V', b'J', b'K'):
@@ -78,33 +87,57 @@ class Tracker:
             self.key, self.started, self.layout = key, now, (packet[:1], total)
         if (key != self.key or self.layout != (packet[:1], total) or
                 not 4 <= total <= PIXELS or (jpeg and total == PIXELS) or
-                len(self.image) != part*(960-header) or now-self.started > .45):
+                len(self.image) != part*(960-header) or now-self.started > self.timeout):
             self.reset()
             return
         self.image.extend(packet[header:header+min(960-header, total-len(self.image))])
         if len(self.image) == total:
-            if self.work is None:
-                self.work_shared = packet[:1] == b'K'
-                self.work = (key, self.started, self.pool.submit(self.infer, jpeg, bytes(self.image)))
-                self.frames += 1
+            if self.work is None or self.windowed:
+                if self.pending:
+                    self.expired += 1
+                self.pending = key, self.started, packet[:1], bytes(self.image)
+                self._start_pending(now)
             self.reset()
 
-    def infer(self, jpeg, data):
+    @property
+    def timeout(self):
+        return 1.2 if self.windowed else .45
+
+    def _start_pending(self, now):
+        if self.work or not self.pending:
+            return
+        key, began, kind, data = self.pending
+        self.pending = None
+        if now-began > self.timeout:
+            self.expired += 1
+            return
+        self.work_shared = kind == b'K'
+        self.work = key, began, self.pool.submit(self.infer, kind != b'V', data, self.work_shared)
+        self.frames += 1
+
+    def infer(self, jpeg, data, shared=False):
         pixels = decode_jpeg(data) if jpeg else data
         if jpeg and self.preview:
             self.preview(data, pixels)
-        return self.detector(pixels)
+        result = self.detector(pixels)
+        # Alpha runs the lightweight detector. Reuse its decoded luminance
+        # only for a K frame, without running the full scene detector.
+        if shared and self.detector is detect:
+            return (*result, None, None, pixels)
+        return result
 
     def poll(self, now):
         self.frame = None
         self.shared = False
-        if self.key is not None and now-self.started > .45:
+        if self.key is not None and now-self.started > self.timeout:
             self.reset()
         if not self.work or not self.work[2].done():
             return None
         key, began, future = self.work
+        shared = getattr(self,'work_shared',False)
         self.work = None
-        if now-began > .45:
+        self._start_pending(now)
+        if now-began > self.timeout:
             self.expired += 1
             return None
         self.geometry = self.image_for_detail = None
@@ -116,10 +149,11 @@ class Tracker:
         if count not in (0, 1, 2) or not (0 <= x < 320 and 0 <= y < 240):
             count, x, y = 255, 0, 0
             self.errors += 1
+        if count != 255 and (self.detector is detect_scene or (shared and self.detector is detect)):
+            self.frame = extra[2]
+            self.frame_at = began
+            self.shared = shared
         if self.detector is detect_scene:
-            if count != 255:
-                self.frame = extra[2]
-                self.shared = getattr(self,'work_shared',False)
             if count == 1 and self.pose:
                 self.last_single = now
                 self.geometry, self.image_for_detail = extra[1:]
@@ -144,6 +178,7 @@ class Tracker:
 
     def close(self):
         self.reset()
+        self.pending = None
         self.work = None
         self.image_for_detail = None
         self.frame = None

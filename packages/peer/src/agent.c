@@ -49,7 +49,20 @@ static int receive(Agent *a, Address *address, uint8_t *buf, int capacity,
   }
   // recvmsg(MSG_DONTWAIT) already distinguishes an empty queue, truncation and
   // fatal errors. Do not create a second readiness wait for every media poll.
-  return udp_socket_recvfrom(&a->udp_sockets[0], address, buf, capacity);
+  int n = udp_socket_recvfrom(&a->udp_sockets[0], address, buf, capacity);
+  if (n > 0 && !wait && a->selected_pair) {
+    uint32_t now = ports_get_epoch_time();
+    if (a->udp_packets) {
+      uint32_t gap = now - a->udp_last_ms;
+      if (gap > a->udp_max_gap_ms)
+        a->udp_max_gap_ms = gap;
+      if (gap >= 80)
+        ++a->udp_stalls;
+    }
+    a->udp_last_ms = now;
+    ++a->udp_packets;
+  }
+  return n;
 }
 static int send_to(Agent *a, Address *address, const uint8_t *buf, int len) {
   if (!address || address->family != AF_INET || !address->port || len <= 0 ||

@@ -82,6 +82,11 @@ typedef struct {
    * Photo details are always empty. This does not indicate cloud delivery. */
   void (*tool_finished)(const char *call_id, const char *name, bool ok,
                         const char *detail, uint32_t elapsed_us);
+  bool adaptive_audio; /* Opt-in Opus 20 ms recovery and interruption handling. */
+  /* Consecutive missed TX descriptors before restarting. Zero means one. */
+  uint32_t starvation_threshold;
+  /* Report from a lower-priority task via live_esp32_status instead. */
+  bool external_audio_metrics;
 } live_esp32_config_t;
 typedef enum {
   LIVE_STARTUP_CONTROL,
@@ -140,6 +145,14 @@ typedef struct {
   /* Peer transport state, independent of HTTPS preconnect and session.started.
    * A peer failure remains visible after cleanup until the next start. */
   bool webrtc_connected, webrtc_lost;
+  uint32_t rtp_sequence_gaps, rtp_reordered, rtp_max_gap_ms, rtp_late_dropped;
+  uint32_t rtp_buffer_dropped, rtp_playout_gaps, rtp_jitter_us, rtp_stalls;
+  uint32_t udp_packets, udp_max_gap_ms, udp_stalls, rtp_rejected, reorder_wait_ms;
+  uint32_t plc_frames, plc_errors, interruption_cuts, cut_packets;
+  uint32_t rtp_expired_gaps, rtp_pressure_gaps, rtp_duplicates, udp_burst_packets;
+  uint32_t supply_over_20ms, supply_over_60ms, supply_queued, supply_max_us;
+  uint32_t decode_over_20ms, write_over_30ms, last_prime_ms, short_primes;
+  uint32_t mic_samples, mic_near_full_scale_samples, voiced_samples;
 } live_esp32_status_t;
 /* Initialize once. start/stop/mute are nonblocking and safe on the GUI task. */
 esp_err_t live_esp32_init(const live_esp32_config_t *config);

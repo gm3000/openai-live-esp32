@@ -13,6 +13,7 @@ OpusDecoder *decoder;
 uint16_t stream;
 int fault;
 uint32_t skipped;
+uint64_t opus_bytes;
 using Sink = void (*)(int, const void *, size_t);
 Sink emit;
 
@@ -35,6 +36,7 @@ void message(char *data, size_t len, void *, uint16_t sid) {
     if (live_session_receive(session, data, len) != LIVE_OK) fault = 2;
 }
 void audio(uint8_t *data, size_t size, void *) {
+    opus_bytes += size;
     int16_t samples[2880];
     // The peer has already waited for potentially reordered packets. Fill
     // short gaps with Opus PLC. Never queue a long silence after a dropout.
@@ -59,6 +61,7 @@ int sc_open(Sink sink, const char *ip, const char *instructions,
     emit = sink;
     fault = 0;
     skipped = 0;
+    opus_bytes = 0;
     int err;
     encoder = opus_encoder_create(24000, 1, OPUS_APPLICATION_VOIP, &err);
     decoder = opus_decoder_create(24000, 1, &err);
@@ -112,6 +115,7 @@ int sc_result(const char *data, size_t len) {
 }
 int sc_continue() { return live_session_response_create(session); }
 int sc_close() { return live_session_close(session); }
+uint64_t sc_opus_bytes() { return opus_bytes; }
 void sc_stats(uint64_t *out) {
     PeerConnectionStats s{};
     peer_connection_get_stats(peer, &s);

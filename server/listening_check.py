@@ -14,6 +14,8 @@ from sideband import Observer, Budget
 
 
 def probe(template=None, sequence=False, spatial=False, view=False, followup=False, missing=False):
+    import broker
+    alpha = template and template['session']['instructions'] == broker.ALPHA_VIEW
     if missing:
         followup = True
     if followup:
@@ -100,10 +102,20 @@ def probe(template=None, sequence=False, spatial=False, view=False, followup=Fal
                 raise RuntimeError('Peer failure')
             if state == host.ACTIVE and began is None:
                 began = time.monotonic()
-                observer = Observer(json.loads(answer)['session']['id'],Budget(True,True,contextual=spatial or view))
+                if alpha:
+                    budget = Budget(contextual=True, demand_only=True, clock=True)
+                    budget.alpha_vision = budget.alpha_view = True
+                else:
+                    budget = Budget(True,True,contextual=spatial or view)
+                observer = Observer(json.loads(answer)['session']['id'],budget)
                 end = 2+len(speech)*.02
                 print('synthetic speech interval',2,end,flush=True)
             elapsed = time.monotonic()-(began or start)
+            if alpha and view and began and not closing and elapsed >= next_view and not consent:
+                # Reproduce an active local tracking stream before the switch.
+                observer.context.device(dict(actions=0,tracking=1,mood=0,speaking=0))
+                budget.report_switches(dict(peer=1,tracking=1,actions=0))
+                next_view = elapsed + .2
             if followup and began and not closing and enable and elapsed>end+5 and elapsed-last_voice>2:
                 speech,enable=enable,None
                 end=elapsed+len(speech)*.02
@@ -126,11 +138,12 @@ def probe(template=None, sequence=False, spatial=False, view=False, followup=Fal
                     reply_text = ''
                 if followup and started and answered and not swapped and elapsed-last_voice>2 and elapsed-asked_at>7:
                     swapped,swapped_at,image=True,elapsed,circle
-                    budget = observer.budget
-                    budget.release(observer)
-                    if observer.frames.active or observer.frames.frame is not None:
-                        raise RuntimeError('Retained permission or image during disconnect')
-                    print('Silent switch and simulated vision disconnect',flush=True)
+                    if not alpha:
+                        budget = observer.budget
+                        budget.release(observer)
+                        if observer.frames.active or observer.frames.frame is not None:
+                            raise RuntimeError('Retained permission or image during disconnect')
+                        print('Silent switch and simulated vision disconnect',flush=True)
                 if swapped and observer.resume_until and elapsed-swapped_at >= 1:
                     if budget.attach(observer.sid) is not observer:
                         raise RuntimeError('Did not reuse the current sideband')
@@ -144,7 +157,11 @@ def probe(template=None, sequence=False, spatial=False, view=False, followup=Fal
                     observer.context.device(dict(actions=0,tracking=1,mood=0,speaking=0))
                     observer.observe(0,now)
                     if not (missing and asked_again):
-                        observer.view(now,0,0,0,None,image,shared=True)
+                        if alpha:
+                            observer.frames.update(now,image,True,False)
+                            budget.report_switches(dict(peer=1,tracking=1,actions=0))
+                        else:
+                            observer.view(now,0,0,0,None,image,shared=True)
                 next_view = elapsed + .2
             while events:
                 event = events.popleft()
@@ -168,6 +185,8 @@ def probe(template=None, sequence=False, spatial=False, view=False, followup=Fal
                         host.check(lib.sc_continue(),'continue')
                 if view and name=='voice':
                     last_voice = elapsed
+                if alpha and view and not consent and name=='session.output_transcript.delta':
+                    print('synthetic pre-switch output', event.get('delta','')[:35])
                 if view and name=='session.output_transcript.delta' and observer.budget.limit.count:
                     reply_text += event.get('delta','')
                     if asked_again:
@@ -199,7 +218,8 @@ def probe(template=None, sequence=False, spatial=False, view=False, followup=Fal
                     if sub['type']=='response.output_item.done'  and sub['item']['type']=='function_call':
                         name = sub['item']['name']
                         if view:
-                            if name!='set_view' or consent or json.loads(sub['item']['arguments'])!={'enabled':True}:
+                            if ((followup and enable is not None) or name!='set_view' or consent
+                                    or json.loads(sub['item']['arguments'])!={'enabled':True}):
                                 raise RuntimeError('Unexpected tool in view test')
                             consent = True
                             print('Synthetic view request accepted')
@@ -278,7 +298,16 @@ if __name__=='__main__':
     parser.add_argument('--sequence', action='store_true')
     parser.add_argument('--spatial', action='store_true')
     parser.add_argument('--view', action='store_true')
+    parser.add_argument('--alpha-view', action='store_true', help='Synthetic paired Alpha VIEW swap, isolated profile and database')
     parser.add_argument('--followup', action='store_true',help='Ask 这个呢 after silently switching patterns')
     parser.add_argument('--missing', action='store_true',help='Withhold frames during the second question')
     args = parser.parse_args()
-    probe(json.load(args.offer) if args.offer else None, args.sequence, args.spatial, args.view, args.followup, args.missing)
+    if args.alpha_view:
+        import broker, home_tools, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            broker.PROFILE = Path(tmp)/'empty.json'
+            home_tools.DB = Path(tmp)/'fixture.sqlite3'
+            probe(dict(session=broker.alpha_agent_session(view=True)), followup=True, missing=args.missing)
+    else:
+        probe(json.load(args.offer) if args.offer else None, args.sequence, args.spatial, args.view, args.followup, args.missing)

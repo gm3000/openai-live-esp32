@@ -4,6 +4,48 @@
 #include <initializer_list>
 
 int main() {
+  using Policy = live_audio::AdaptiveAudio;
+  {
+    live_audio::Prebuffer restarting(160);
+    int16_t pcm[480]{};
+    // Both after an underrun and after an interruption, the first decoded
+    // packet can already be in hand when the prebuffer becomes active.
+    for (unsigned target : {280u, 240u, 160u}) {
+      assert(restarting.prime(pcm, 480, 400, target));
+      assert(restarting.delay_ms() == target);
+      assert(restarting.prime(pcm, 480, 420, target == 160 ? 280 : 160));
+      assert(restarting.size == 960 && restarting.delay_ms() == target);
+      assert(!restarting.ready(400 + target - 1, true));
+      assert(restarting.ready(400 + target, true));
+      restarting.clear();
+    }
+    using live_audio::SupplyGap;
+    assert(SupplyGap::measure(0, 10, 90000).us == 0);
+    assert(SupplyGap::measure(50000, 45000, 110001).queued);
+    assert(!SupplyGap::measure(50000, 96000, 110001).queued);
+    assert(SupplyGap::measure(50000, 96000, 110001).us == 60001);
+  }
+  Policy policy;
+  policy.poll(25000, 0);
+  assert(policy.wait == 120 && Policy::reserve(policy.wait) == 280);
+  for (int i = 0; i < 16; ++i) policy.poll(2000, 0);
+  assert(policy.wait == 80 && Policy::reserve(policy.wait) == 240);
+  for (int i = 0; i < 16; ++i) policy.poll(2000, 0);
+  assert(policy.wait == 40 && Policy::reserve(policy.wait) == 160);
+  policy.poll(0, 1);
+  assert(policy.wait == 120);
+  assert(Policy::conceal(1,480,0) == 1 && Policy::conceal(2,480,11) == 2);
+  assert(!Policy::conceal(101,480,0) && !Policy::conceal(1,240,0));
+  assert(!Policy::conceal(2,480,12));
+  live_audio::Prebuffer reserve;
+  int16_t sample = 0;
+  reserve.retarget(160);
+  assert(reserve.append(&sample, 1, 0));
+  reserve.retarget(280);
+  assert(reserve.delay_ms() == 160);
+  reserve.clear();
+  reserve.retarget(280);
+  assert(reserve.delay_ms() == 280);
   live_audio::Prebuffer b;
   int16_t frame[live_audio::Prebuffer::MAX_PACKET];
   for (size_t i = 0; i < sizeof(frame) / sizeof(frame[0]); ++i)

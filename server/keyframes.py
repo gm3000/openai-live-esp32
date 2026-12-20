@@ -81,6 +81,12 @@ class Keyframes:
             self.requested = self.consumed = False
             self.until = self.deadline = self.input_at = self.accepted_at = float('-inf')
 
+    def arm(self):
+        # T211 can arrive before the first JPEG. Accept a new user question
+        # during camera startup, without releasing a frame or spending quota.
+        with self.lock:
+            self.active = True
+
     def update(self, now, frame, allowed, moving):
         with self.lock:
             if not allowed or len(frame) != 320*240:

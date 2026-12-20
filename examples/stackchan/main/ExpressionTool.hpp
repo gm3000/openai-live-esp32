@@ -231,6 +231,14 @@ inline bool nod_complete(int origin, int bottom, int raised, int released) {
          std::abs(raised - origin) <= 8 && std::abs(released - origin) <= 4 &&
          released - bottom >= 4;
 }
+#ifdef STACKCHAN_ALPHA
+// The generic position tolerance can exceed a small shake's entire excursion.
+// Require measured motion to both sides and back towards the original centre.
+inline bool shake_complete(int origin, int left, int right, int returned) {
+  return left - origin >= 3 && origin - right >= 3 &&
+         returned - right >= 3 && std::abs(returned - origin) <= 8;
+}
+#endif
 inline Path gesture_path(Gesture g, Point start, int y0, int p0,
                          const int *low, const int *high, unsigned strength = 100,
                          bool compensate_nod = false) {
@@ -248,7 +256,17 @@ inline Path gesture_path(Gesture g, Point start, int y0, int p0,
     return 8 + int((max - 8) * strength + 50) / 100;
   };
   if (g == Gesture::Shake) {
+#ifdef STACKCHAN_ALPHA
+    // Preserve the measured centre and the minimum intentional excursion.
+    // The starting pose has already passed both axes' travel checks.
+    const int left = std::min(high[0], raw(YAW_MAX, y0)) - y;
+    const int right = y - std::max(low[0], raw(YAW_MIN, y0));
+    const int step = std::min({amplitude(19), left, right});
+    if (step < 8)
+      return {};
+#else
     const int step = amplitude(19);
+#endif
     path.points[path.count++] = {y + step, p};
     path.points[path.count++] = {y - step, p};
   } else if (g == Gesture::Left || g == Gesture::Right) {

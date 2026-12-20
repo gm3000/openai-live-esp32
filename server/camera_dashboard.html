@@ -32,6 +32,7 @@ fieldset [role=status]{color:#146950;font-size:13px}
 #house .done{text-decoration:line-through;color:#64796f}
 #house .remove{background:#fff1ed;color:#923923}
 #house p{font-size:14px}
+#houseStatus[data-error=true]{color:#a13724}
 #house label{margin-left:auto}
 #house fieldset{padding-bottom:12px}
 #audit .head{flex-wrap:wrap;gap:6px;padding:12px 0;border-top:1px solid #e2e9e6}
@@ -85,9 +86,10 @@ fieldset [role=status]{color:#146950;font-size:13px}
 <div class="head" id="kinds"><button data-kind="shopping">购物</button><button data-kind="todo">待办</button><button data-kind="memory">家庭记忆</button>
 <label><input id="voiceAccess" type="checkbox">语音读写</label></div>
 <p>家庭网内所有人均可查看和修改。开启语音读写后，相关内容会按需发送给 OpenAI。仅在明确要求时通过语音保存记忆。关闭不会清空记录。</p>
-<form class="head" id="newEntry"><input type="text" required maxlength="120" autocomplete="off" aria-label="新增内容" id="entryText"><button>添加</button></form>
+<div class="head" id="newEntry"><input type="text" maxlength="120" autocomplete="off" aria-label="新增内容" id="entryText"><button type="button" id="addEntry">添加</button></div>
+<p id="houseStatus" role="status">正在读取家庭清单…</p>
 <div id="entries"></div>
-</fieldset><p id="houseStatus" role="status"></p>
+</fieldset>
 </details>
 <details><summary>模型提示词 <small>展开编辑 · 最多 400 字</small></summary>
 <p>仅用于独立视觉，通话使用固定提示词。设置保存在 Mac mini，家庭网络内共享，请勿填写敏感信息。</p>
@@ -202,13 +204,16 @@ function homeEditor(){
  const panel=el('house'),box=el('houseFields'),voice=el('voiceAccess'),input=el('entryText');
  const status=el('houseStatus'),list=el('entries'),tabs=el('kinds').querySelectorAll('button');
  let kind='shopping',revision=0,readingHome=false,last='';
+ const labels={shopping:'购物',todo:'待办',memory:'家庭记忆'};
+ let notice='',failed=false;
  function render(data){
   voice.checked=data.enabled[kind];
   for(const tab of tabs){
    const active=tab.dataset.kind===kind;
+   tab.textContent=labels[tab.dataset.kind]+' · '+data.entries.filter(r=>r.kind===tab.dataset.kind).length;
    tab.className=active?'':'reset';
    tab.setAttribute('aria-pressed',String(active));
-   if(active)input.placeholder='新增'+tab.textContent;
+   if(active)input.placeholder='新增'+labels[kind];
   }
   const rows=data.entries.filter(r=>r.kind===kind);
   const key=kind+JSON.stringify(rows);
@@ -241,33 +246,58 @@ function homeEditor(){
  }
  async function sync(change){
   const seq=++revision;readingHome=true;
-  if(change)box.disabled=true;
+  if(change){box.disabled=true;status.textContent='正在保存…';status.dataset.error='false'}
   try{
+   let data;
    if(change){
     const r=await fetch('/home',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(change),signal:AbortSignal.timeout(4000)});
-    if(!r.ok)throw Error(r.status===409?'内容重复或记录已更改，请核对':'未确认保存，请核对记录');
-    if(change.op==='add')input.value='';
+    if(!r.ok)throw Error(({400:'内容无效，请检查输入',403:'来源校验失败，请从控制台地址直接打开',409:'内容重复或记录已更改，请核对',503:'数据库暂不可用'})[r.status]||'保存失败 HTTP '+r.status);
+    data=(await r.json()).state;
    }
-   const r=await fetch('/home',{cache:'no-store',signal:AbortSignal.timeout(4000)});
-   if(!r.ok)throw Error();
-   const data=await r.json();
+   if(!data){
+    const r=await fetch('/home',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+    if(!r.ok)throw Error();
+    data=await r.json();
+   }
    if(seq!==revision)return;
+   if(change?.op==='add'&&!data.entries.some(row=>row.kind===kind&&row.text===change.text))
+    throw Error('未找到新增记录，请核对列表');
    render(data);box.disabled=false;
-   status.textContent=change?'已保存':'';
+   if(change){
+    if(change.op==='add')input.value='';
+    notice=labels[kind]+'已保存';failed=false;
+   }
+   status.textContent=notice;status.dataset.error=String(failed);
   }catch(e){
    if(seq!==revision)return;
-   box.disabled=true;
-   status.textContent=change&&e.name==='Error'&&e.message?e.message:'状态未确认，正在重新读取';
+   if(change){
+    notice=e.name==='Error'&&e.message?e.message:'未确认保存，请先核对列表，输入已保留';
+    failed=true;box.disabled=false;
+   }
+   status.dataset.error='true';
+   status.textContent=change?notice:'列表读取失败，正在重试';
   }finally{if(seq===revision)readingHome=false}
  }
  for(const tab of tabs)tab.onclick=()=>{
   if(kind===tab.dataset.kind)return;
   if(input.value&&!confirm('切换后会清除未添加的内容，继续吗？'))return;
-  input.value='';kind=tab.dataset.kind;last='';box.disabled=true;sync();
+  input.value='';kind=tab.dataset.kind;last=notice='';failed=false;box.disabled=true;sync();
  };
  voice.onchange=()=>sync({kind,enabled:voice.checked});
- el('newEntry').onsubmit=e=>{e.preventDefault();if(input.value.trim())sync({kind,op:'add',text:input.value.trim(),id:0})};
+ function addEntry(){
+  if(box.disabled)return;
+  const text=input.value.trim();
+  if(!text){
+   notice='请先输入内容';failed=true;
+   status.textContent=notice;status.dataset.error='true';input.focus();return;
+  }
+  sync({kind,op:'add',text,id:0});
+ }
+ el('addEntry').onclick=addEntry;
+ input.onkeydown=e=>{
+  if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();addEntry()}
+ };
  panel.ontoggle=()=>{if(panel.open&&!readingHome)sync()};
  setInterval(()=>{if(panel.open&&!document.hidden&&!readingHome)sync()},3500);
 }

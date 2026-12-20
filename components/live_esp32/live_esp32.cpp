@@ -50,6 +50,7 @@ constexpr uint32_t PLAYBACK_STACK = 32 * 1024 + sizeof(live_audio::Prebuffer);
 struct Packet {
   int64_t received_at_us;
   uint32_t capture_timestamp;
+  uint32_t epoch, missing;
   int size;
   uint8_t data[PACKET_BYTES];
 };
@@ -101,6 +102,8 @@ live_session_t *session = nullptr;
 uint16_t stream_id = 0;
 bool channel_open = false;
 bool first_audio_received = false;
+std::atomic<uint32_t> playback_epoch{0}, reorder_ms{40}, voiced_ms{0};
+uint32_t previous_skipped = 0; // Peer owner only.
 int64_t requested_at_us = 0, startup_origin_us = 0;
 constexpr const char *STARTUP_NAMES[] = {
     "controller",      "peer_created",   "offer_ready",
@@ -493,6 +496,18 @@ void event(void *, const char *type, const char *json, size_t length) {
       portENTER_CRITICAL(&status_lock);
       captions = transcripts;
       portEXIT_CRITICAL(&status_lock);
+      // Only a transition into user speech during recent audible output.
+      // Never flush on every partial transcript or on an idle wake-up.
+      const uint32_t voiced = voiced_ms.load();
+      if (config.adaptive_audio && speaker == LIVE_SPEAKER_USER &&
+          delta->valuestring[0] && captions.count &&
+          captions.last_speaker == LIVE_SPEAKER_ASSISTANT && voiced &&
+          uint32_t(esp_timer_get_time()/1000 - voiced) < 400) {
+        ++playback_epoch;
+        portENTER_CRITICAL(&status_lock);
+        ++status.interruption_cuts;
+        portEXIT_CRITICAL(&status_lock);
+      }
       live_captions::append(captions, speaker, delta->valuestring,
                             time_ms("start_ms"), time_ms("end_ms"));
       portENTER_CRITICAL(&status_lock);
@@ -502,7 +517,7 @@ void event(void *, const char *type, const char *json, size_t length) {
       portEXIT_CRITICAL(&status_lock);
       if (woke && live_session_state(session) == LIVE_ACTIVE && !stop)
         inference_status();
-      ESP_LOGI(TAG, "%s: %s", type, delta->valuestring);
+      ESP_LOGD(TAG, "transcript update: %s", type);
     }
     cJSON_Delete(root);
   } else {
@@ -567,6 +582,13 @@ void on_audio(uint8_t *data, size_t size, void *) {
   }
   Packet p{};
   p.received_at_us = esp_timer_get_time();
+  p.epoch = playback_epoch.load();
+  if (peer && config.adaptive_audio) {
+    PeerConnectionStats stats{};
+    peer_connection_get_stats(peer, &stats);
+    p.missing = stats.rtp_playout_gaps - previous_skipped;
+    previous_skipped = stats.rtp_playout_gaps;
+  }
   p.size = size;
   memcpy(p.data, data, size);
   bool dropped = xQueueSend(rx, &p, 0) != pdTRUE;
@@ -593,10 +615,18 @@ void capture(void *) {
       break;
     }
     int peak = 0;
-    for (int16_t s : pcm)
-      peak = std::max(peak, abs(static_cast<int>(s)));
+    unsigned clipped = 0;
+    for (int16_t s : pcm) {
+      const int magnitude = abs(static_cast<int>(s));
+      peak = std::max(peak, magnitude);
+      clipped += magnitude >= 32760;
+    }
     portENTER_CRITICAL(&status_lock);
     status.mic_peak = peak;
+    if (!muted) {
+      status.mic_samples += SAMPLES;
+      status.mic_near_full_scale_samples += clipped;
+    }
     portEXIT_CRITICAL(&status_lock);
     if (muted)
       memset(pcm, 0, sizeof(pcm));
@@ -644,6 +674,14 @@ void playback(void *) {
   live_audio::Prebuffer reserve(config.playout_buffer_ms
                                     ? config.playout_buffer_ms
                                     : live_audio::Prebuffer::DELAY_MS);
+  const bool adaptive = config.adaptive_audio && !test_audio && buffering;
+  uint32_t epoch = playback_epoch.load();
+  bool plc_ok = adaptive;
+  unsigned conceal = 0;
+  size_t previous_samples = 0;
+  bool holding = false;
+  if (adaptive)
+    reserve.retarget(live_audio::AdaptiveAudio::reserve(reorder_ms.load()));
   bool priming = true;
   uint32_t last_dma_empty = 0;
   int64_t last_write_at = 0;
@@ -656,21 +694,33 @@ void playback(void *) {
   portEXIT_CRITICAL(&status_lock);
   auto write_pcm = [&](const int16_t *data, size_t samples) {
     const uint32_t before = dma_empty();
-    const int64_t start = esp_timer_get_time();
-    if (config.write(config.context, data, samples) != ESP_OK) {
-      error("Speaker write failed");
-      return false;
+    uint32_t max_write_us = 0, slow_writes = 0;
+    size_t written = 0;
+    while (written < samples) {
+      if (adaptive && (epoch != playback_epoch.load() || !audio_running))
+        break;
+      size_t chunk = adaptive ? std::min(samples - written, size_t(SAMPLES)) : samples;
+      const int64_t start = esp_timer_get_time();
+      if (config.write(config.context, data + written, chunk) != ESP_OK) {
+        error("Speaker write failed");
+        return false;
+      }
+      const uint32_t write_us = esp_timer_get_time() - start;
+      max_write_us = std::max(max_write_us, write_us);
+      slow_writes += write_us > 30000;
+      written += chunk;
     }
+    if (!written) return true;
     last_write_at = esp_timer_get_time();
     const uint32_t after = dma_empty();
     portENTER_CRITICAL(&status_lock);
-    status.speaker_write_max_us =
-        std::max(status.speaker_write_max_us, uint32_t(last_write_at - start));
+    status.speaker_write_max_us = std::max(status.speaker_write_max_us, max_write_us);
+    status.write_over_30ms += slow_writes;
     // Ignore empty DMA before the first real write, including intentional
     // startup priming. Afterwards this counts actual driver empty events.
     status.speaker_dma_empty_events +=
-        after - (first ? before : last_dma_empty);
-    status.played_samples += samples;
+        after - (first || priming ? before : last_dma_empty);
+    status.played_samples += written;
     portEXIT_CRITICAL(&status_lock);
     last_dma_empty = after;
     if (first) {
@@ -680,14 +730,25 @@ void playback(void *) {
     return true;
   };
   while (audio_running) {
+    if (adaptive && epoch != playback_epoch.load()) {
+      epoch = playback_epoch.load();
+      reserve.clear();
+      previous_samples = conceal = 0;
+      priming = true;
+      // The held packet is checked below, exactly like queued packets.
+    }
     if (priming && reserve.ready(esp_timer_get_time() / 1000, buffering)) {
+      portENTER_CRITICAL(&status_lock);
+      status.last_prime_ms = reserve.size * 1000 / reserve.RATE;
+      status.short_primes += buffering && reserve.size < reserve.target();
+      portEXIT_CRITICAL(&status_lock);
       if (!write_pcm(reserve.pcm, reserve.size))
         break;
       reserve.clear();
       priming = false;
       continue;
     }
-    if (xQueueReceive(rx, &packet,
+    if (!holding && xQueueReceive(rx, &packet,
                       pdMS_TO_TICKS(priming && reserve.size ? 5 : 50)) !=
         pdTRUE) {
       if (!first && !priming) {
@@ -697,21 +758,52 @@ void playback(void *) {
       }
       continue;
     }
+    if (adaptive && packet.epoch != epoch && packet.epoch == playback_epoch.load()) {
+      holding = true; // receive woke on the first packet of the new generation
+      continue;
+    }
+    if (adaptive && packet.epoch != epoch) {
+      holding = false;
+      portENTER_CRITICAL(&status_lock);
+      ++status.cut_packets;
+      portEXIT_CRITICAL(&status_lock);
+      continue;
+    }
+    if (!holding && plc_ok)
+      conceal = live_audio::AdaptiveAudio::conceal(
+          packet.missing, previous_samples, uxQueueMessagesWaiting(rx));
+    // Hold the first real packet following a short loss. Ask the same Opus
+    // decoder for one missing 20 ms frame at a time, never replay payload.
+    const bool recover = conceal > 0;
+    holding = recover;
+    if (recover) --conceal;
     esp_audio_dec_in_raw_t in{};
     in.buffer = packet.data;
-    in.len = packet.size;
-    in.frame_recover = ESP_AUDIO_DEC_RECOVERY_NONE;
+    in.len = recover ? 0 : packet.size;
+    in.frame_recover = recover ? ESP_AUDIO_DEC_RECOVERY_PLC : ESP_AUDIO_DEC_RECOVERY_NONE;
     esp_audio_dec_out_frame_t out{};
     out.buffer = reinterpret_cast<uint8_t *>(pcm);
-    out.len = sizeof(pcm);
+    out.len = recover ? SAMPLES * sizeof(int16_t) : sizeof(pcm);
     esp_audio_dec_info_t info{};
     int64_t decode_start = esp_timer_get_time();
     if (esp_opus_dec_decode(decoder, &in, &out, &info) != ESP_AUDIO_ERR_OK ||
-        out.decoded_size <= 0 || out.decoded_size > sizeof(pcm)) {
+        out.decoded_size <= 0 || out.decoded_size > sizeof(pcm) ||
+        (recover && out.decoded_size != SAMPLES * sizeof(int16_t))) {
+      if (recover) {
+        plc_ok = false;
+        conceal = 0;
+        portENTER_CRITICAL(&status_lock);
+        ++status.plc_errors;
+        portEXIT_CRITICAL(&status_lock);
+        continue; // retry the held real packet without PLC
+      }
       error("Opus decode failed");
       break;
     }
-    const uint32_t decode_us = esp_timer_get_time() - decode_start;
+    const int64_t ready_at = esp_timer_get_time();
+    const uint32_t decode_us = ready_at - decode_start;
+    const auto gap = live_audio::SupplyGap::measure(
+        priming ? 0 : last_write_at, packet.received_at_us, ready_at);
     size_t samples = out.decoded_size / sizeof(int16_t);
     uint32_t peak = 0, clipped = 0;
     for (size_t i = 0; i < samples; ++i) {
@@ -719,7 +811,17 @@ void playback(void *) {
       peak = std::max(peak, magnitude);
       clipped += magnitude >= 32760;
     }
+    if (!recover) previous_samples = samples;
+    if (adaptive && !recover && peak >= 500 && epoch == playback_epoch.load())
+      voiced_ms = uint32_t(esp_timer_get_time()/1000);
     portENTER_CRITICAL(&status_lock);
+    if (recover) ++status.plc_frames;
+    if (!recover && peak >= 500) status.voiced_samples += samples;
+    status.supply_max_us = std::max(status.supply_max_us, gap.us);
+    status.supply_over_20ms += gap.us > 20000;
+    status.supply_over_60ms += gap.us > 60000;
+    status.supply_queued += gap.us > 20000 && gap.queued;
+    status.decode_over_20ms += decode_us > 20000;
     status.decode_max_us = std::max(status.decode_max_us, decode_us);
     status.rx_queue_age_max_us =
         std::max(status.rx_queue_age_max_us,
@@ -727,19 +829,31 @@ void playback(void *) {
     status.decoded_peak = std::max(status.decoded_peak, peak);
     status.decoded_near_full_scale_samples += clipped;
     portEXIT_CRITICAL(&status_lock);
-    if (buffering && !first && !priming &&
-        ((config.output_starvations && dma_empty() != last_dma_empty) ||
-         (!config.output_starvations &&
-          decode_start - last_write_at > reserve.delay_ms() * 1000))) {
-      priming = true;
-      portENTER_CRITICAL(&status_lock);
-      ++status.playout_rebuffers;
-      portEXIT_CRITICAL(&status_lock);
+    if (buffering && !first && !priming) {
+      const uint32_t missed = dma_empty() - last_dma_empty;
+      if (config.output_starvations
+              ? missed >= std::max(1u, unsigned(config.starvation_threshold))
+              : decode_start - last_write_at > reserve.delay_ms() * 1000) {
+        priming = true;
+        portENTER_CRITICAL(&status_lock);
+        ++status.playout_rebuffers;
+        // Count descriptors missed before the intentional refill only.
+        status.speaker_dma_empty_events += missed;
+        portEXIT_CRITICAL(&status_lock);
+      }
     }
     if (priming) {
-      if (!reserve.append(pcm, samples, esp_timer_get_time() / 1000)) {
+      const bool starting = !reserve.size;
+      const unsigned target = adaptive
+          ? live_audio::AdaptiveAudio::reserve(reorder_ms.load()) : reserve.delay_ms();
+      if (!reserve.prime(pcm, samples, esp_timer_get_time() / 1000, target)) {
         error("PCM priming buffer overflow");
         break;
+      }
+      if (starting) {
+        portENTER_CRITICAL(&status_lock);
+        status.playout_target_ms = buffering ? reserve.delay_ms() : 0;
+        portEXIT_CRITICAL(&status_lock);
       }
     } else if (!write_pcm(pcm, samples))
       break;
@@ -994,7 +1108,8 @@ bool open_codecs() {
   esp_opus_dec_cfg_t dec = ESP_OPUS_DEC_CONFIG_DEFAULT();
   dec.sample_rate = RATE;
   dec.channel = ESP_AUDIO_MONO;
-  dec.frame_duration = ESP_OPUS_DEC_FRAME_DURATION_INVALID;
+  dec.frame_duration = config.adaptive_audio ? ESP_OPUS_DEC_FRAME_DURATION_20_MS
+                                              : ESP_OPUS_DEC_FRAME_DURATION_INVALID;
   dec.self_delimited = false;
   int input_size = 0, output_size = 0;
   if (esp_opus_enc_open(&enc, sizeof(enc), &encoder) != ESP_AUDIO_ERR_OK ||
@@ -1057,6 +1172,8 @@ void run_session() {
   connected = false;
   channel_open = false;
   first_audio_received = false;
+  playback_epoch = voiced_ms = previous_skipped = 0;
+  reorder_ms = 40;
   if (photo_batch)
     photo_batch->clear();
   ++tool_epoch;
@@ -1152,9 +1269,10 @@ void run_session() {
     bool closing = false;
     int64_t close_deadline = 0;
     deadline = esp_timer_get_time() + 30000000;
-    int64_t report_at = 0;
+    int64_t report_at = 0, transport_at = 0;
     int64_t last_active_poll = 0;
     bool ice_recorded = false;
+    live_audio::AdaptiveAudio adaptive;
     while (!failed) {
       const int64_t poll_start = esp_timer_get_time();
       if (last_active_poll) {
@@ -1166,7 +1284,8 @@ void run_session() {
           ++status.control_cycle_over_20ms;
         portEXIT_CRITICAL(&status_lock);
       }
-      if (peer_connection_loop(peer) < 0)
+      if ((config.adaptive_audio ? peer_connection_loop_burst(peer)
+                                 : peer_connection_loop(peer)) < 0)
         failed = true;
       send_queued_audio();
       service_photos();
@@ -1184,6 +1303,35 @@ void run_session() {
       if (poll_us > 20000)
         ++status.peer_poll_over_20ms;
       portEXIT_CRITICAL(&status_lock);
+      if (poll_start >= transport_at) {
+        transport_at = poll_start + 250000;
+        PeerConnectionStats stats{};
+        peer_connection_get_stats(peer, &stats);
+        if (config.adaptive_audio) {
+          adaptive.poll(stats.rtp_jitter_us, stats.rtp_late_dropped);
+          peer_connection_reorder_wait(peer, adaptive.wait);
+          reorder_ms = adaptive.wait;
+        }
+        portENTER_CRITICAL(&status_lock);
+        status.rtp_sequence_gaps = stats.rtp_sequence_gaps;
+        status.rtp_reordered = stats.rtp_reordered;
+        status.rtp_max_gap_ms = stats.rtp_max_gap_ms;
+        status.rtp_late_dropped = stats.rtp_late_dropped;
+        status.rtp_buffer_dropped = stats.rtp_buffer_dropped;
+        status.rtp_playout_gaps = stats.rtp_playout_gaps;
+        status.rtp_expired_gaps = stats.rtp_expired_gaps;
+        status.rtp_pressure_gaps = stats.rtp_pressure_gaps;
+        status.rtp_duplicates = stats.rtp_duplicates;
+        status.udp_burst_packets = stats.udp_burst_packets;
+        status.rtp_jitter_us = stats.rtp_jitter_us;
+        status.rtp_stalls = stats.rtp_stalls;
+        status.udp_packets = stats.udp_packets;
+        status.udp_stalls = stats.udp_stalls;
+        status.udp_max_gap_ms = stats.udp_max_gap_ms;
+        status.rtp_rejected = uint32_t(stats.rejected_rtp);
+        status.reorder_wait_ms = adaptive.wait;
+        portEXIT_CRITICAL(&status_lock);
+      }
       auto state = live_session_state(session);
       // Include scheduling, logging, and display contention, not just time
       // inside peer_connection_loop. Exclude setup and teardown from this
@@ -1228,7 +1376,7 @@ void run_session() {
           inference_status();
         }
       }
-      if (esp_timer_get_time() > report_at) {
+      if (!config.external_audio_metrics && esp_timer_get_time() > report_at) {
         live_esp32_status_t s{};
         live_esp32_status(&s);
         ESP_LOGI(

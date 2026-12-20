@@ -253,3 +253,75 @@ def test_shared_memory_only_in_agent_prompt():
         assert ("Honor preferences this call only." in wire["instructions"]) == (
             profile == broker.VIEW
         )
+
+
+@pytest.mark.parametrize("kind,text", [("shopping", "牛奶"), ("todo", "明天浇花")])
+def test_web_save_returns_current_list(kind, text):
+    args = operation(kind=kind, text=text)
+    for _ in range(2):
+        saved = h.web_update(args, include_state=True)
+        assert saved["state"] == h.snapshot()
+        row, = saved["state"]["entries"]
+        assert (row["kind"], row["text"], row["id"]) == (kind, text, saved["saved"][0])
+    done = dict(kind=kind, op="done", id=row["id"], updated=row["updated"], text="")
+    assert h.web_update(done, include_state=True)["state"]["entries"][0]["done"] == 1
+    assert h.web_update(done, include_state=True) == {"error": "changed_or_missing"}
+
+
+def test_direct_home_wire_and_permissions():
+    relay = h.DirectHome('test')
+    def call(cid, args, did=b'turn'):
+        packet = (b'H763'+cid.ljust(65,b'\0')+did.ljust(129,b'\0')+
+                  json.dumps(args,ensure_ascii=False).encode()).ljust(960,b'\0')
+        r = relay.reply(packet)
+        assert len(r)==960 and r[:4]==b'R763'
+        result = json.loads(r[5:].rstrip(b'\0'))
+        assert r[4] == ('error' not in result)
+        return result
+
+    assert call(b'a',operation())['error']=='disabled'
+    for kind in ('shopping','todo'):
+        h.web_update(dict(kind=kind,enabled=True))
+    add=operation(text='苹果|牛奶')
+    milk=call(b'b',add)['saved'][1]
+    assert call(b'b',add)['error']=='already_handled'
+    assert call(b'c',operation(kind='todo',text='浇花'))['saved']
+    done=operation('done','',id=milk)
+    assert call(b'd',done)['error']=='list_first'
+    assert len(call(b'e',operation('list',''))['items'])==2
+    assert call(b'f',done,b'other')['error']=='list_first'
+    call(b'g',operation('list',''))
+    assert call(b'h',done)['ok']
+    for i in range(8):
+        h.web_update(operation(text=str(i)+'花'*100))
+    result=call(b'i',operation('list',''))
+    assert result['more'] and result['items']
+    assert relay.reply(bytes(960))[4]==0
+
+
+def test_paired_home_uses_only_bound_session(monkeypatch):
+    import os, socket, lan
+    session = sideband.Budget(clock=True, contextual=True, demand_only=True)
+    session.direct_home = h.DirectHome('current')
+    h.web_update(dict(kind='todo',enabled=True))
+    nonce, key = os.urandom(32), os.urandom(32)
+    client, server = (lan.Channel(key,nonce,i) for i in (0,1))
+    a,b = socket.socketpair()
+    try:
+        with a,b:
+            frame=(b'H763'+b'call'.ljust(65,b'\0')+b'turn'.ljust(129,b'\0')+
+                   json.dumps(operation(kind='todo')).encode()).ljust(960,b'\0')
+            writer,reader=lan.Stream(a),lan.Stream(b)
+            for sid in ('previous','current'):
+                writer.send(client.pack(lan.EVENT,frame))
+                kind, data=server.unpack(reader.recv(1))
+                assert kind==lan.EVENT and lan.handle_home(reader,server,data,session,sid)
+                if sid=='previous':
+                    assert not h.snapshot()['entries']
+                    continue
+                kind,data=client.unpack(writer.recv(1))
+                assert kind==lan.EVENT and data[:5]==b'R763\x01'
+                assert len(h.snapshot()['entries'])==1
+    finally:
+        client.close()
+        server.close()

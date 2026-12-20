@@ -112,7 +112,12 @@ typedef struct PeerConnectionStats {
    * and sequence numbers skipped after the 40 ms reorder deadline. */
   uint32_t rtp_late_dropped, rtp_buffer_dropped, rtp_playout_gaps;
   int ice_connected;
+  uint32_t rtp_jitter_us, rtp_stalls; /* Opus transit variation, gaps >=80 ms */
+  uint32_t udp_packets, udp_max_gap_ms, udp_stalls;
+  uint32_t rtp_expired_gaps, rtp_pressure_gaps, rtp_duplicates, udp_burst_packets;
 } PeerConnectionStats;
+/* Owner thread only. Zero restores the default. */
+void peer_connection_reorder_wait(PeerConnection *, unsigned ms);
 void peer_connection_get_stats(PeerConnection *, PeerConnectionStats *);
 int peer_connection_set_remote_description_n(PeerConnection *, const char *,
                                              size_t, SdpType);
@@ -135,6 +140,9 @@ void peer_connection_close(PeerConnection *pc);
  * state callback reports the transition once. A closed peer returns zero.
  */
 int peer_connection_loop(PeerConnection *pc);
+/* As above, but drain up to four datagrams before expiring reorder gaps.
+ * Stops at a DTLS record, empty socket or 2 ms service budget. */
+int peer_connection_loop_burst(PeerConnection *pc);
 
 int peer_connection_create_datachannel(PeerConnection *pc,
                                        DecpChannelType channel_type,
