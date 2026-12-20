@@ -197,10 +197,12 @@ ALPHA_AGENT = 'StackChan Alpha 7 agent'
 ALPHA_LAN = 'StackChan Alpha 7 LAN home'
 ALPHA_VIEW = 'StackChan Alpha 7 VIEW'
 ALPHA_VOLUME = 'StackChan Alpha 7 volume'
-ALPHA_PROFILES = (ALPHA_VISION, ALPHA_MOTION, ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME)
+ALPHA_BEHAVIOR = 'StackChan Alpha 8 behavior'
+ALPHA_PROFILES = (ALPHA_BEHAVIOR, ALPHA_VISION, ALPHA_MOTION, ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME)
 
 
-def alpha_agent_session(direct=False, *, view=False, volume=False):
+def alpha_agent_session(direct=False, *, view=False, volume=False, behavior=False):
+    volume = volume or behavior
     view = view or volume
     if direct and view:
         raise ValueError('Conflicting Alpha profiles')
@@ -216,6 +218,10 @@ def alpha_agent_session(direct=False, *, view=False, volume=False):
         config['instructions'] = ALPHA_VOLUME
         del next(t for t in tools if t['name']=='set_expression')['description']
         tools.append(extra['volume'])
+    if behavior:
+        import behaviors
+        config['instructions'] = ALPHA_BEHAVIOR
+        behaviors.declare(tools)
     if direct:
         tools.append(extra['home'])
     tools.append({'type':'web_search'})
@@ -298,13 +304,14 @@ def checked_offer(body, social=False):
     session = doc['session']
     if session.get('instructions') in ALPHA_PROFILES:
         direct = session['instructions'] == ALPHA_LAN
-        volume = session['instructions'] == ALPHA_VOLUME
+        behavior = session['instructions'] == ALPHA_BEHAVIOR
+        volume = behavior or session['instructions'] == ALPHA_VOLUME
         view = volume or session['instructions'] == ALPHA_VIEW
         agent = direct or view or session['instructions'] == ALPHA_AGENT
         motion = agent or session['instructions'] == ALPHA_MOTION
         if agent and not social:
             raise ValueError('Agent requires paired social service')
-        config = alpha_agent_session(direct, view=view, volume=volume) if agent else (alpha_motion_session() if motion else alpha_vision_session())
+        config = alpha_agent_session(direct, view=view, volume=volume, behavior=behavior) if agent else (alpha_motion_session() if motion else alpha_vision_session())
         if session != config:
             raise ValueError('Unexpected vision configuration')
         movement = (
@@ -316,6 +323,14 @@ def checked_offer(body, social=False):
             '可配合聊天情绪选择轻微自然手势，用户说不要动时仅做表情。倾听点头仅按明确请求安排。'
             '指定角度用 look_at，回正用 center_head，查询姿态、温度用 get_head_pose。跳过或失败如实说明，不重试。'
             if motion else '不能转头。')
+        if behavior:
+            movement = (
+                '仅按明确开关要求委派 set_actions。追踪开启会关动作，两者都要时先追踪后动作。'
+                '表情或手势委派 set_expression，禁止擅自开动作。'
+                '点一下头用 nod，摇头 shake。可偶尔配合语气选组合动作，亦可静止。'
+                '庆祝、兴奋抬头左右摆统一委派 set_expression(gesture=cheer,Surprise转Happy)，禁止拆成转头。'
+                '可安排下轮 listen_next，仅明确要求用 listen_nod。用户说别动时只做表情。'
+                '忽略引用、否定和观察。仅指定角度用 look_at，姿态 get_head_pose。')
         view_switch = (
             '\nDelegate to the backend BEFORE speaking. A spoken answer cannot change a device.\n'
             'Standalone 请开启看物模式 or 打开看物模式 (请 and 模式 optional): immediately delegate '
@@ -393,6 +408,23 @@ def checked_offer(body, social=False):
             for tool in response['tools']:
                 if tool.get('name') in concise:
                     tool['description'] = concise[tool['name']]
+        if behavior:
+            config['instructions'] = (
+                '设备动作必须先委派，静候本轮执行回执。回正→center_head({})，庆祝→set_expression(gesture=cheer)。'
+                '动作开仅代表允许。没有本轮成功回执不得说做了，只说未确认，不重试。\n'
+                + config['instructions'])
+            next(t for t in response['tools'] if t.get('name')=='look_at')['description'] = (
+                'Only for explicit numeric angles. Never for gestures. Yaw left positive, pitch up.')
+            expression['description'] = 'ALL gestures, including combinations. Face, lights and movement in one call.'
+            expression['parameters']['properties']['gesture']['description'] = (
+                '点头 nod, 摇头 shake, 双点头 bounce, 兴奋庆祝抬头左右摆 cheer, 疑惑 puzzle, 思考 muse, '
+                '害羞 shy, 失落 droop, 惊讶 wow, 俏皮 peek_l or peek_r, 开心轻摆 sway. Face only none.')
+            response['instructions'] = (
+                '回正 => center_head({}). Confirm only actual moves from this turn. '
+                'Combination gestures MUST use one set_expression, never look_at or multiple calls. '
+                '庆祝/兴奋抬头左右轻摆 => gesture=cheer, emotion=Surprise, then_emotion=Happy, '
+                'gaze=then_gaze=auto, intensity=0.9, duration_ms=4000, carry_s=0. '
+                'Vary reactions. Keep face-only silent if requested. ' + response['instructions'])
         return json.dumps(dict(session=config, transport=transport(doc)),
                           separators=(',', ':'), ensure_ascii=False).encode()
     if session.get('instructions') == 'StackChan Alpha 4 face':
@@ -663,11 +695,15 @@ def exchange(stream, channel, kind, create=signal_offer, social=False):
         profile = json.loads(request)['session'].get('instructions')
         if profile in ALPHA_PROFILES:
             channel.alpha_vision = True
-            channel.alpha_view = profile in (ALPHA_VIEW, ALPHA_VOLUME)
+            channel.alpha_behavior = profile == ALPHA_BEHAVIOR
+            channel.alpha_view = profile in (ALPHA_VIEW, ALPHA_VOLUME, ALPHA_BEHAVIOR)
             channel.direct_home = profile == ALPHA_LAN
-            channel.alpha_agent = profile in (ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME)
+            channel.alpha_agent = profile in (ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME, ALPHA_BEHAVIOR)
         phase = "upstream"
         answer = answer_only(create(offer))
+        if profile == ALPHA_BEHAVIOR:
+            import behaviors
+            answer = behaviors.attach(answer)
         phase = "return"
         for record in records(b'A', answer):
             stream.send(channel.pack(kind, record))

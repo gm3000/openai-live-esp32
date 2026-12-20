@@ -142,6 +142,10 @@ extra = json.loads(schema.with_name('alpha_agent.json').read_text())
 device = json.loads(schema.read_text()) + [extra['timer'], extra['view'], extra['volume']]
 # The broker supplies the full expression description after validating this profile.
 del next(tool for tool in device if tool['name']=='set_expression')['description']
+import sys
+sys.path.insert(0,str(schema.parent))
+import behaviors
+behaviors.declare(device)
 tools = json.dumps(device, separators=(',', ':'))
 if len(device)+1 != 10 or len(json.dumps([extra['photo'], *device], separators=(',', ':'))) > 4096:
     raise RuntimeError('SDK client tools exceed wire budget')

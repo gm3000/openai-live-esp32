@@ -29,7 +29,7 @@ extern "C" esp_err_t __wrap_nvs_flash_erase_partition(const char *) { return ESP
 
 uint32_t alpha_tx_starvations();
 namespace {
-constexpr char tag[] = "Alpha7.8.3";
+constexpr char tag[] = "Alpha8.5.2";
 static_assert(LIVE_MAX_FUNCTION_TOOLS == 10);
 AudioCodec *codec;
 std::mutex volume_lock;
@@ -51,6 +51,8 @@ esp_err_t connect_session(void *, const char *offer, size_t length, char *answer
     }
     if (!exchange.offer(offer, length) || !exchange.answer(answer, capacity, received))
         return ESP_FAIL;
+    const bool loaded=stackchan::behavior::install(answer,*received);
+    ESP_LOGI(tag,"Behavior library ready=%d",loaded);
     return ESP_OK;
 }
 
@@ -445,6 +447,29 @@ void render(const live_esp32_status_t &s, bool wifi) {
     else if (user && transcript.last_speaker == LIVE_SPEAKER_USER) hybrid::view.user_at = now;
     const bool output = (delta && !user) || anim.mode == face::Mode::Speaking;
     static uint32_t last_user;
+    static stackchan::behavior::Rhythm rhythm;
+    if (!live) rhythm={};
+    const live_transcript_block_t *input=nullptr;
+    if (user) {
+        for (unsigned i=transcript.count;i>0;--i) {
+            if (transcript.blocks[i-1].speaker==LIVE_SPEAKER_USER) {
+                input=&transcript.blocks[i-1];
+                break;
+            }
+        }
+    }
+    const bool cut=live && rhythm.cuts!=s.interruption_cuts;
+    const bool new_turn=live && (input
+        ? rhythm.update(now,s.interruption_cuts,input->id,input->end_ms,input->text)
+        : rhythm.update(now,s.interruption_cuts));
+    if (new_turn) {
+        if (s.tool_busy) ESP_LOGI(tag,"Gesture interrupt source=%s",cut ? "audio_cut" : "user_turn");
+        ++stackchan::behavior::turn;
+        if (expression.gesture==face::Gesture::Sequence) expression={};
+    }
+    stackchan::behavior::speaking=anim.mode==face::Mode::Speaking;
+    if (stackchan::behavior::peek.exchange(false) && face::chat_active &&
+        expression.gesture==face::Gesture::Sequence) anim.blink_at=now;
     if (user) last_user = now;
     if (output && face::nod_ticket.queued.load()) face::nod_ticket.cancel();
     if (face::delayed(expression.gesture) && (output || now-last_user > 1300)) expression = {};
@@ -452,7 +477,10 @@ void render(const live_esp32_status_t &s, bool wifi) {
     const auto cue = listening.update(now, face::chat_active, user, output);
     if (cue && !s.tool_busy && !s.photo_busy && !face::pending) {
         expression.accept(cue, now);
-        if (ticket && face::gestures_enabled) face::nod_ticket.signal(ticket, now);
+        if (ticket && face::gestures_enabled) {
+            face::nod_ticket.signal(ticket, now);
+            alpha_vision::notify_nod();
+        }
         ++face::displayed;
     }
     const bool active = expression.valid(now);
@@ -549,7 +577,7 @@ extern "C" void gpt_live_run() {
         return !strcmp(name, "get_visual_context") && alpha_vision::enabled();
     };
     cfg.model = "gpt-live-1.1";
-    cfg.instructions = "StackChan Alpha 7 volume";
+    cfg.instructions = "StackChan Alpha 8 behavior";
     cfg.responses_model = "gpt-6-luna";
     cfg.wake_on_speech = true;
     cfg.idle_timeout_s = 30;

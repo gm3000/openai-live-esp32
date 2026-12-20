@@ -2,6 +2,7 @@ import json
 import time
 
 import sideband
+import pytest
 
 
 def test_presence():
@@ -161,12 +162,14 @@ def test_clock_once_per_minute_without_vision(monkeypatch):
     assert all(s['type']=='session.thinking.append' for s in sent)
 
 
-def test_switch_reports_follow_heartbeat_and_camera_without_controlling_robot(monkeypatch):
+@pytest.mark.parametrize("behavior", [False, True])
+def test_switch_reports_follow_heartbeat_and_camera_without_controlling_robot(monkeypatch,behavior):
     monkeypatch.setattr(sideband.threading.Thread, 'start', lambda _: None)
     ticks = [10.]
     monkeypatch.setattr(sideband.time, 'monotonic', lambda: ticks[0])
     monkeypatch.setattr(sideband, 'get_local_time', lambda: '09:00')
     budget = sideband.Budget(clock=True, contextual=True)
+    budget.alpha_behavior = budget.alpha_view = behavior
     budget.heartbeat('test', dict(peer=1, tracking=0, actions=0))
     observer = budget.parked
     updates = iter([(0,0), (1,0), (1,1), (1,1), (2,1), (0,0)])
@@ -189,6 +192,9 @@ def test_switch_reports_follow_heartbeat_and_camera_without_controlling_robot(mo
     for event, pair in zip(sent, [(0,0), (1,0), (1,1), (0,0)]):
         assert event['type'] == 'session.thinking.append'
         assert 'SWITCHES tracking=%d actions=%d' % pair in event['content']
+        assert ('center_head' in event['content']) == (behavior and bool(pair[1]))
+        if behavior and pair[1]:
+            assert '尚未执行' in event['content'] and 'set_expression' in event['content']
 
 
 def test_alpha_tracking_reconnect_requires_recent_paired_peer(monkeypatch, capsys):

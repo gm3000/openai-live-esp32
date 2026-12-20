@@ -36,10 +36,13 @@ import json, pathlib, sys
 schema = json.loads(pathlib.Path(sys.argv[2]).read_text())
 extra = json.loads(pathlib.Path(sys.argv[2]).with_name("alpha_agent.json").read_text())
 del next(tool for tool in schema if tool['name']=='set_expression')['description']
+sys.path.insert(0, str(pathlib.Path(sys.argv[2]).parent))
+import behaviors
+behaviors.declare(schema)
 packed = json.dumps(schema + [extra['timer'], extra['view'],extra['volume']], separators=(',', ':')).encode()
 app = pathlib.Path(sys.argv[1]).read_bytes()
-if b'StackChan Alpha 7 volume' not in app or b'StackChan Alpha 7 LAN home' in app or b'Alpha7.8.3' not in app:
-    raise SystemExit('Expected Alpha 7.8.3 volume profile')
+if b'StackChan Alpha 8 behavior' not in app or b'StackChan Alpha 7 LAN home' in app or b'Alpha8.5.2' not in app:
+    raise SystemExit('Expected Alpha 8.5.2 behavior profile')
 if b'Volume ok=' not in app or b'Live speaker base=' not in app or b'Shake incomplete.' not in app:
     raise SystemExit('Missing Live speaker level or shake feedback check')
 if packed not in app:

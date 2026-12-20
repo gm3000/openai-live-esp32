@@ -315,6 +315,13 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   const uint32_t epoch = cancel_epoch.load();
   face::Gesture gesture = face::Gesture::None;
   unsigned amplitude = 100, hold_ms = 0;
+#ifdef STACKCHAN_ALPHA
+  unsigned slot=behavior::slots;
+  const unsigned turn=behavior::turn.load();
+  auto interrupted=[&]{return !listening_nod && gesture!=face::Gesture::None && turn!=behavior::turn.load();};
+#else
+  auto interrupted=[] {return false;};
+#endif
 #ifdef STACKCHAN_FACE
   if (listening_nod) {
     gesture = face::Gesture::MicroNod;
@@ -333,8 +340,12 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     const bool nod = request.gesture == face::Gesture::ListenNod;
     // Retire the old face before publishing the next motion permission.
     face::pending.store(0);
+    bool can_listen=tracking::available.load();
+#ifdef STACKCHAN_ALPHA
+    can_listen=can_listen && behavior::listener_ready.load();
+#endif
     const unsigned ticket = face::nod_ticket.arm(nod && request.intensity &&
-        face::gestures_enabled.load() && tracking::available.load() && ready.load());
+        face::gestures_enabled.load() && can_listen && ready.load());
     face::armed_nod = ticket;
     if (nod && !ticket) request.gesture = face::Gesture::ListenNext;
     face::pending.store(face::pack(request));
@@ -353,6 +364,9 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
       return ESP_OK;
     }
     gesture = request.gesture;
+#ifdef STACKCHAN_ALPHA
+    slot=request.slot;
+#endif
 #ifdef STACKCHAN_HYBRID
     amplitude = request.intensity;
     hold_ms = request.duration;
@@ -368,7 +382,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     // Give the eyes a short lead. Do not hold the motor bus during this time.
     if (request.gaze != face::Gaze::Auto) {
       for (int i = 0; i < 6; ++i) {
-        if (!face::chat_active || !face::gestures_enabled || cancelled(context) ||
+        if (!face::chat_active || !face::gestures_enabled || cancelled(context) || interrupted() ||
             cancel_epoch.load() != epoch) {
           snprintf(out, cap, "Gesture cancelled before starting.");
           return ESP_ERR_INVALID_STATE;
@@ -421,7 +435,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     if (!query && !permitted())
       return true;
 #endif
-    return cancelled(context) || cancel_epoch.load() != epoch ||
+    return cancelled(context) || interrupted() || cancel_epoch.load() != epoch ||
            (acting && (!face::chat_active.load() || !face::gestures_enabled.load()));
   };
   if (!ready || stopped()) {
@@ -473,6 +487,15 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
 #endif
   face::Path path;
   if (acting) {
+#ifdef STACKCHAN_ALPHA
+    if (gesture==face::Gesture::Sequence) {
+      if (slot>=behavior::slots || !behavior::library.scores[slot].count) {
+        snprintf(out,cap,"Face only. Gesture skipped: template unavailable. Do not retry.");
+        return ESP_OK;
+      }
+      path=face::sequence_path(slot,{start_y,start_p},yaw_zero,pitch_zero,servo_min,servo_max,amplitude);
+    } else
+#endif
     path = face::gesture_path(gesture, {start_y, start_p}, yaw_zero, pitch_zero,
                               servo_min, servo_max, amplitude, verify_nod);
     if (!path.count) {
@@ -490,6 +513,9 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
                                  raw(target.pitch, pitch_zero)};
   }
   const auto segment_ms = [&](int y, int p) {
+#ifdef STACKCHAN_ALPHA
+    if (gesture==face::Gesture::Sequence) return duration_ms(y,p)+path.delay;
+#endif
     return acting ? face::gesture_duration(y, p, amplitude, hold_ms) : duration_ms(y, p);
   };
   unsigned total = 0;
@@ -501,9 +527,17 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
       snprintf(out, cap, "Requested pose exceeds the servo's stored position limits.");
       return ESP_ERR_INVALID_ARG;
     }
+#ifdef STACKCHAN_ALPHA
+    total += path.hold[i];
+#endif
     total += segment_ms(end.yaw - previous.yaw, end.pitch - previous.pitch);
     previous = end;
   }
+#ifdef STACKCHAN_ALPHA
+  // Reserve a single short pause for the phrase boundary. Never slow the
+  // audio task or wait for speech that might follow the tool receipt.
+  const unsigned phrase_ms=gesture==face::Gesture::Sequence && total<=3340 ? 160 : 0;
+#endif
   if (total > 3500) {
     snprintf(out, cap, "Requested move exceeds the bounded motion duration.");
     return ESP_ERR_INVALID_ARG;
@@ -520,6 +554,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   const bool skip_stationary = follow != nullptr;
   const int yaw_origin = start_y;
   int left = start_y, right = start_y;
+  bool sequence_verified=true;
 #else
   constexpr bool skip_stationary = false;
 #endif
@@ -559,6 +594,27 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     settle_timeout = ok && settled < 3;
     ok = ok && settled >= 3;
 #ifdef STACKCHAN_ALPHA
+    if (ok && i==0 && gesture==face::Gesture::Sequence) {
+      if (slot==behavior::index("peek_l") || slot==behavior::index("peek_r"))
+        behavior::peek=true;
+      const int64_t until=esp_timer_get_time()+phrase_ms*1000;
+      while (ok && !stopped() && behavior::speaking && esp_timer_get_time()<until) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        ok=measured(yaw,pitch);
+      }
+    }
+    if (ok && path.hold[i]) {
+      const int64_t until=esp_timer_get_time()+path.hold[i]*1000;
+      while (ok && !stopped() && esp_timer_get_time()<until) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        ok=measured(yaw,pitch);
+      }
+    }
+    if (gesture==face::Gesture::Sequence && ok) {
+      sequence_verified=sequence_verified &&
+        behavior::reached(yaw_origin,end_y,yaw.position) &&
+        behavior::reached(origin,end_p,pitch.position);
+    }
     if (gesture == face::Gesture::Shake && ok) {
       if (i == 0) left = yaw.position;
       if (i == 1) right = yaw.position;
@@ -578,6 +634,12 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     start_p = end_p;
   }
   bool was_cancelled = stopped();
+#ifdef STACKCHAN_ALPHA
+  if (acting && was_cancelled)
+    ESP_LOGI(TAG, "Cancel sdk=%d interrupt=%d stop=%d awake=%d enabled=%d slot=%u",
+             cancelled(context), interrupted(), cancel_epoch.load()!=epoch,
+             face::chat_active.load(), face::gestures_enabled.load(), slot);
+#endif
   ok = ok && !was_cancelled;
   const bool completed = ok;
   const bool released = release(!ok && !was_cancelled);
@@ -605,6 +667,11 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
 #ifdef STACKCHAN_FACE
     tracking::yield_head();
 #ifdef STACKCHAN_ALPHA
+    if (gesture==face::Gesture::Sequence && (!sequence_verified ||
+        std::abs(yaw.position-yaw_origin)>8 || std::abs(pitch.position-origin)>8)) {
+      snprintf(out,cap,"Sequence incomplete. Torque released. Do not retry or auto-center.");
+      return ESP_FAIL;
+    }
     if (gesture == face::Gesture::Shake &&
         !face::shake_complete(yaw_origin, left, right, yaw.position)) {
       snprintf(out, cap, "Shake incomplete. Torque released. Do not retry or auto-center.");

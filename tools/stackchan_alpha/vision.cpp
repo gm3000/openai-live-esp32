@@ -188,6 +188,12 @@ bool apply_gaze(const uint8_t *p, tracking::Filter &filter, const PendingFrame &
     auto generation=frame.generation;
     if (cancelled() || generation!=tracking::epoch.load() ||
         now-frame.captured>=VisionWindow::fresh) return true;
+    // Keep the gaze live, but discard samples captured during a performance
+    // before letting the follow controller take the head back.
+    auto hold=tracking::hold_until.load();
+    const bool waiting=hold && int32_t(frame.captured-hold)<0;
+    if (hold && !waiting && tracking::hold_until.compare_exchange_strong(hold,0))
+        filter={};
     auto t=filter.update(now,(p[6]<<8)|p[7],(p[8]<<8)|p[9],p[5]==1);
     if (t.found) {
         gaze = unsigned(t.eyes.x+32) | (unsigned(t.eyes.y+32)<<8);
@@ -195,9 +201,7 @@ bool apply_gaze(const uint8_t *p, tracking::Filter &filter, const PendingFrame &
     } else if (p[5]>1) gaze=0;
     vision_ms=now-frame.started;
     static uint32_t last_step;
-    auto hold = tracking::hold_until.load();
-    if (hold && int32_t(now-hold)>=0) tracking::hold_until.compare_exchange_strong(hold,0);
-    if (t.found && t.step.moving() && now-frame.captured<500 && !tracking::hold_until &&
+    if (!waiting && t.found && t.step.moving() && now-frame.captured<500 && !tracking::hold_until &&
         uint32_t(now)-last_step>=2000 && !interrupt_follow(&generation)) {
         last_step=uint32_t(now);
         const auto step=head_step(t.step);
@@ -341,7 +345,6 @@ struct Stream {
                 uint32_t steps=0;
                 while (!cancelled()) {
                     if (!pipe.drain(e)) break;
-                    if (auto id=face::nod_ticket.take(ms())) tracking::listen_nod(id);
                     const auto ticket=photo::request();
                     const auto current=pipe.trial.phase(uint32_t(ms()),!face::gestures_enabled && !ticket && !view.state);
                     if (current!=phase) {
@@ -426,9 +429,16 @@ void idle_metrics() {
     if (e.authenticate(lan::Metrics)) report(e);
 }
 
+TaskHandle_t listener{};
+void listen_worker(void *) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        if (auto id=face::nod_ticket.take(ms())) tracking::listen_nod(id);
+    }
+}
+
 void worker(void *) {
     for (;;) {
-        if (auto id=face::nod_ticket.take(ms())) tracking::listen_nod(id);
         if (auto ticket=photo::request()) {
             std::unique_ptr<StackChanCamera> cam;
             if (live && face::chat_active && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>2*1024*1024)
@@ -452,6 +462,10 @@ void worker(void *) {
         vTaskDelay(pdMS_TO_TICKS(40));
     }
 }
+}
+
+void notify_nod() {
+    if (stackchan::behavior::listener_ready.load()) xTaskNotifyGive(listener);
 }
 
 void notify_receipt() { urgent=true; }
@@ -495,6 +509,10 @@ void init() {
     available=xTaskCreatePinnedToCoreWithCaps(worker,"alpha_vision",24576,nullptr,2,&task,1,
         MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS;
     tracking::available=available.load();
+    stackchan::behavior::listener_ready=available && xTaskCreatePinnedToCoreWithCaps(
+        listen_worker,"alpha_listen",8192,nullptr,2,&listener,1,
+        MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS;
+    ESP_LOGI(tag,"Listening worker ready=%d",stackchan::behavior::listener_ready.load());
 }
 
 bool enabled() { return (state.load()&3)!=Off; }

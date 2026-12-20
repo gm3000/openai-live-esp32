@@ -43,7 +43,8 @@ def agent_probe(direct=False):
             broker.PROFILE, home_tools.DB = old
 
 
-def probe(motion=False, agent=None, volume=False):
+def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
+    motion = motion or behavior
     direct = agent and agent.direct_home
     audio = media.synth('你好，只回答好。')
     commands = ('请打开动作。', '请开心地点一下头。', '请关闭动作。') if motion else (
@@ -53,19 +54,31 @@ def probe(motion=False, agent=None, volume=False):
     if volume:
         commands = ('请把扬声器音量调到百分之六十。', '请把音量调大一点。', '音量调小十格。', '现在的音量是多少？')
         level = 76
+    if behavior:
+        commands = ('请打开动作。','请做一组兴奋庆祝动作，先惊讶再开心，抬头左右轻摆。','请关闭动作。')
+    if manual:
+        commands = ('请做一个先惊讶再开心的庆祝动作，不要打开动作开关。','请回正。','请做一组兴奋庆祝动作，先惊讶再开心，抬头左右轻摆。')
     for command in commands:
-        audio.extend([bytes(960)] * (550 if agent else 395))
+        audio.extend([bytes(960)] * (635 if manual else 550 if agent else 395))
         audio.extend(media.synth(command))
     events = deque()
     calls = []
     pending = []
+    receipt_at = None
+    origin = time.monotonic()
 
     @host.SINK
     def receive(kind, data, size):
         if kind == 1:
             event = json.loads(ctypes.string_at(data, size))
             if event['type'] in ('session.input_transcript.delta', 'session.output_transcript.delta'):
-                print(event.get('delta', ''), end='', flush=True)
+                if manual:
+                    print(round(time.monotonic()-origin,3),event['type'],event.get('start_ms'),
+                          event.get('end_ms'),len(event.get('delta','').strip()),flush=True)
+                else:
+                    print(event.get('delta', ''), end='', flush=True)
+            if manual and event['type']=='session.delegation.created':
+                print(round(time.monotonic()-origin,3),'delegation',flush=True)
             if event['type'] == 'response.event':
                 events.append((event['event'],event.get('delegation_id')))
 
@@ -79,13 +92,16 @@ def probe(motion=False, agent=None, volume=False):
             doc['session'] = broker.alpha_agent_session(bool(direct))
         if volume:
             doc['session'] = broker.alpha_agent_session(volume=True)
+        if behavior:
+            doc['session'] = broker.alpha_agent_session(behavior=True)
         offer = broker.checked_offer(json.dumps(doc), True)
         if agent and '测试云朵' not in offer.decode():
             raise RuntimeError('Unexpected profile')
         answer = broker.answer_only(host.signal_offer(offer))
         host.check(lib.sc_answer(answer, len(answer)), 'answer')
-        deadline = time.monotonic() + (100 if agent else 65)
+        deadline = time.monotonic() + (100 if agent or manual else 65)
         start = None
+        last_beat = -1
         closing = False
         n = 0
         while time.monotonic() < deadline:
@@ -97,6 +113,10 @@ def probe(motion=False, agent=None, volume=False):
                     if agent and not direct:
                         agent.heartbeat(json.loads(answer)['session']['id'],
                                         dict(peer=1, tracking=0, actions=0))
+                if manual and int(now-start) != last_beat:
+                    last_beat = int(now-start)
+                    manual.heartbeat(json.loads(answer)['session']['id'],
+                                     dict(peer=1, tracking=0, actions=int(last_beat>=26)))
                 if now - start >= n * .02:
                     pcm = audio.popleft() if n >= 140 and audio else bytes(960)
                     host.check(lib.sc_mic(pcm, 960, n * 960), 'speech')
@@ -132,9 +152,14 @@ def probe(motion=False, agent=None, volume=False):
                         elif agent and name == 'countdown':
                             calls.append((args.get('op'), args.get('seconds')))
                             result = 'ok=1 timer=running remaining_seconds=30. Do not retry.'
+                        elif manual and name == 'center_head' and args=={} and last_beat>=26:
+                            calls.append('center_head')
+                            result = '{"yaw_degrees":0,"pitch_degrees":15}'
                         elif name == 'set_expression' and motion:
                             calls.append((args.get('emotion'), args.get('gesture')))
                             result = 'Expression accepted. Gesture sequence completed, torque released.'
+                            if manual and last_beat<26:
+                                result = 'Expression accepted. Gesture skipped: actions_disabled.'
                         elif name == ('set_actions' if motion else 'set_tracking'):
                             if set(args) != {'enabled'} or type(args['enabled']) is not bool:
                                 raise RuntimeError('Invalid switch arguments')
@@ -150,12 +175,21 @@ def probe(motion=False, agent=None, volume=False):
                         print(name, calls[-1], flush=True)
                         pending.append(dict(type='function_call_output',
                                             call_id=item['call_id'], output=result))
+                if manual and sub['type'] in ('response.created','response.failed','response.cancelled','response.incomplete'):
+                    print(round(now-origin,3),sub['type'],flush=True)
                 if sub['type'] == 'response.completed' and pending:
-                    for output in pending:
-                        raw = json.dumps(output).encode()
-                        host.check(lib.sc_result(raw, len(raw)), 'simulated receipt')
-                    pending.clear()
-                    host.check(lib.sc_continue(), 'continue')
+                    delay = 0
+                    if manual:
+                        delay = .53 if calls[-1]=='center_head' else 2.4 if last_beat>=26 else .02
+                        print(round(now-origin,3),'mock seconds',delay,flush=True)
+                    receipt_at = now+delay
+            if receipt_at is not None and now>=receipt_at:
+                receipt_at = None
+                for output in pending:
+                    raw = json.dumps(output).encode()
+                    host.check(lib.sc_result(raw, len(raw)), 'simulated receipt')
+                pending.clear()
+                host.check(lib.sc_continue(), 'continue')
             # Drain tool events before closing. A delayed delegation may finish
             # after the usual 46s audio window, especially on slow links.
             if start is not None and state == host.ACTIVE and not closing:
@@ -163,7 +197,7 @@ def probe(motion=False, agent=None, volume=False):
                 finished = not pending and (calls.count('host_home')==2 if direct else (('start', 30) in calls and 'host_home' in calls))
                 if agent and elapsed > 75 and not finished:
                     raise RuntimeError('Timed out waiting for agent tools')
-                if elapsed > (50 if volume else 46 if motion or agent else 34) and (not agent or finished):
+                if elapsed > (68 if manual else 50 if volume else 46 if motion or agent else 34) and not pending and (not agent or finished):
                     host.check(lib.sc_close(), 'close')
                     closing = True
             if state == host.CLOSED:
@@ -176,23 +210,40 @@ def probe(motion=False, agent=None, volume=False):
             expected = ['host_home']*2 if direct else ['host_home', ('start',30)]
         if volume:
             expected = [('set',60),('up',65),('down',55),('get',55)]
+        if behavior:
+            expected = [True, ('Surprise', 'cheer'), False]
+        if manual:
+            expected = [('Surprise','cheer'), 'center_head', ('Surprise','cheer')]
         if calls != expected or pending:
             raise RuntimeError(f'Unexpected switch calls: {calls}')
     finally:
+        if manual:
+            manual.discard()
         lib.sc_free()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--motion', action='store_true', help='Use Alpha 6 simulated action tools')
+    parser.add_argument('--manual', action='store_true', help='Simulate the touchscreen action switch and paired heartbeat')
+    parser.add_argument('--behavior', action='store_true', help='Test Alpha 8 via simulated gestures')
     parser.add_argument('--volume', action='store_true', help='Simulate the Live speaker using an empty household profile')
     parser.add_argument('--agent', action='store_true', help='Isolated Alpha 7 shopping + timer smoke test')
     parser.add_argument('--direct-home', action='store_true', help='Test local shopping and todo without Sideband')
     args = parser.parse_args()
-    if args.volume:
+    if args.manual:
+        import sideband
+        import home_tools
         with tempfile.TemporaryDirectory() as tmp:
             broker.PROFILE = Path(tmp)/'empty.json'
-            probe(volume=True)
+            home_tools.DB = Path(tmp)/'fixture.sqlite3'
+            budget = sideband.Budget(contextual=True, clock=True, demand_only=True)
+            budget.alpha_vision = budget.alpha_view = budget.alpha_behavior = True
+            probe(behavior=True, manual=budget)
+    elif args.volume or args.behavior:
+        with tempfile.TemporaryDirectory() as tmp:
+            broker.PROFILE = Path(tmp)/'empty.json'
+            probe(volume=args.volume, behavior=args.behavior)
     elif args.agent or args.direct_home:
         agent_probe(args.direct_home)
     else:

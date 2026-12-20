@@ -3,10 +3,15 @@
 #include "MotionPolicy.hpp"
 #ifdef STACKCHAN_ALPHA
 #include "ActionPermission.hpp"
+#include "Behaviors.hpp"
 #endif
 
 namespace stackchan::face {
-enum class Gesture { None, Nod, Shake, Bow, Left, Right, Ponder, Lift, MicroNod, LookBackLeft, LookBackRight, ListenNext, ListenNod };
+enum class Gesture { None, Nod, Shake, Bow, Left, Right, Ponder, Lift, MicroNod, LookBackLeft, LookBackRight, ListenNext, ListenNod
+#ifdef STACKCHAN_ALPHA
+, Sequence
+#endif
+};
 constexpr bool delayed(Gesture g) {
   return g == Gesture::ListenNext || g == Gesture::ListenNod;
 }
@@ -19,6 +24,9 @@ struct Expression {
   Gaze gaze = Gaze::Auto, next_gaze = Gaze::Auto;
   Mood next = Mood::Calm;
   unsigned tail = 0;
+#ifdef STACKCHAN_ALPHA
+  unsigned slot = behavior::slots;
+#endif
 };
 
 inline std::atomic<bool> chat_active{false};
@@ -78,6 +86,12 @@ inline bool parse_expression(const char *json, Expression &out) {
       request.gesture = Gesture::ListenNext;
     else if (extended && action == "listen_nod")
       request.gesture = Gesture::ListenNod;
+#ifdef STACKCHAN_ALPHA
+    else if (extended && behavior::index(action)<behavior::slots) {
+      request.slot=behavior::index(action);
+      request.gesture=Gesture::Sequence;
+    }
+#endif
     else if (action != "none")
       ok = false;
   }
@@ -120,7 +134,7 @@ inline alpha_motion::ActionPermission gestures_enabled;
 inline std::atomic<bool> gestures_enabled{false};
 #endif
 // A scheduled nod must have uninterrupted permission from planning to execution.
-// The GUI signals the existing tracking worker; it never operates a servo.
+// The GUI signals a worker; it never operates a servo.
 struct NodTicket {
   std::atomic<unsigned> generation{0}, queued{0}, issued{0};
   void cancel() { ++generation; queued = 0; }
@@ -218,9 +232,49 @@ struct Override {
 // starting position into the valid area or implicitly home a resting head.
 struct Point { int yaw, pitch; };
 struct Path {
+#ifdef STACKCHAN_ALPHA
+  Point points[5]{};
+  unsigned hold[5]{}, delay{};
+#else
   Point points[3]{};
+#endif
   unsigned count = 0;
 };
+#ifdef STACKCHAN_ALPHA
+// Fit all beats together, retaining direction and the measured centre.
+// Never recover an out-of-range pose implicitly.
+inline Path sequence_path(unsigned slot, Point start, int y0, int p0,
+                          const int *low, const int *high, unsigned strength) {
+  if (slot>=behavior::slots || !strength || strength>100) return {};
+  const auto &s=behavior::library.scores[slot];
+  if (!s.count || s.count>4) return {};
+  const int yl=std::max(low[0],raw(YAW_MIN,y0)), yh=std::min(high[0],raw(YAW_MAX,y0));
+  const int pl=std::max(low[1],raw(PITCH_MIN,p0)), ph=std::min(high[1],raw(PITCH_MAX,p0));
+  if (start.yaw<yl || start.yaw>yh || start.pitch<pl || start.pitch>ph) return {};
+  int scale=int(strength)*s.gain;
+  auto fit=[&](int delta,int lower,int upper) {
+    if (delta) scale=std::min(scale,10000*(delta>0 ? upper : lower)/std::abs(delta));
+  };
+  for (unsigned i=0;i<s.count;++i) {
+    fit(s.frames[i].yaw,start.yaw-yl,yh-start.yaw);
+    fit(s.frames[i].pitch,start.pitch-pl,ph-start.pitch);
+  }
+  Path path;
+  path.delay=s.delay;
+  const auto scaled=[scale](int v){return int(std::lround(v*scale/10000.0));};
+  int travel=0;
+  for (unsigned i=0;i<s.count;++i) {
+    const auto b=s.frames[i];
+    int y=scaled(b.yaw),p=scaled(b.pitch);
+    travel=std::max({travel,std::abs(y),std::abs(p)});
+    path.hold[i]=b.hold;
+    path.points[path.count++]={start.yaw+y,start.pitch+p};
+  }
+  if (travel<8) return {};
+  path.points[path.count++]=start;
+  return path;
+}
+#endif
 constexpr bool is_nod(Gesture g) {
   return g == Gesture::Nod || g == Gesture::MicroNod;
 }
@@ -249,7 +303,7 @@ inline Path gesture_path(Gesture g, Point start, int y0, int p0,
            p.yaw >= low[0] && p.yaw <= high[0] &&
            p.pitch >= low[1] && p.pitch <= high[1];
   };
-  if (g == Gesture::None || delayed(g) || !strength || strength > 100 || !inside(start))
+  if (unsigned(g)>unsigned(Gesture::ListenNod) || g == Gesture::None || delayed(g) || !strength || strength > 100 || !inside(start))
     return {};
   const int y = start.yaw, p = start.pitch;
   const auto amplitude = [strength](int max) {

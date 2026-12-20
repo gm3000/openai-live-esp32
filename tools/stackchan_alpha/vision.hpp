@@ -6,6 +6,7 @@
 namespace alpha_vision {
 struct Eyes { bool enabled, locked; int x, y; };
 void init();
+void notify_nod();
 esp_err_t snapshot(void *, uint8_t *, size_t, size_t *);
 uint8_t *take_preview();
 void release_preview(uint8_t *);

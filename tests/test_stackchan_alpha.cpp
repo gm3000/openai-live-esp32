@@ -53,7 +53,59 @@ static void volume_tests() {
     assert(!live_tools::configure((tools + "]").c_str(), true, wire));
 }
 
+static void behavior_tests() {
+    constexpr int low[]={20,20},high[]={1000,1000};
+    std::string answer=R"({"beats":{)";
+    for (auto name:behavior::names) {
+        if(answer.back()!='{') answer+=',';
+        answer+='"'+std::string(name)+R"(":[100,50,[32,12,50],[-20,9,0]])";
+    }
+    answer+="}}";
+    assert(behavior::install(answer.data(),answer.size()));
+    Expression e{};
+    assert(parse_expression(R"({"gesture":"cheer","intensity":0.8,"duration_ms":4000,"emotion":"Surprise","then_emotion":"Happy","gaze":"auto","then_gaze":"center","carry_s":0})",e));
+    assert(e.slot==behavior::index("cheer") && e.gesture==Gesture::Sequence);
+    Override show{};
+    show.accept(pack(e),100);
+    assert(show.gesture==Gesture::Sequence && show.phase(100)==e.mood && show.phase(2100)==e.next);
+    assert(!parse_expression(R"({"gesture":"cheer","intensity":1,"duration_ms":4000,"emotion":"Happy"})",e));
+    for (int y=300;y<=570;++y) for(int p=688;p<=860;p+=2) {
+        auto path=sequence_path(0,{y,p},435,661,low,high,100);
+        if(!path.count) continue;
+        assert(path.count==3 && path.delay==50 && path.hold[0]==50);
+        for(unsigned n=0;n<path.count;++n) {
+            assert(path.points[n].yaw>=307 && path.points[n].yaw<=563);
+            assert(path.points[n].pitch>=693 && path.points[n].pitch<=853);
+        }
+        assert(path.points[2].yaw==y && path.points[2].pitch==p);
+    }
+    assert(sequence_path(0,{435,709},435,661,low,high,100).points[0].yaw==467);
+    assert(sequence_path(0,{435,709},435,661,low,high,50).points[0].yaw==451);
+    assert(!sequence_path(0,{435,692},435,661,low,high,100).count);
+    assert(!sequence_path(0,{563,709},435,661,low,high,100).count);
+    auto bad=answer;
+    bad.replace(bad.find("[32"),3,"[42");
+    assert(!behavior::install(bad.data(),bad.size()));
+    assert(!sequence_path(0,{435,709},435,661,low,high,100).count);
+    assert(!behavior::reached(435,450,436));
+    assert(behavior::reached(435,450,446));
+    assert(!behavior::reached(709,696,710));
+    assert(behavior::reached(709,696,699));
+    behavior::Rhythm rhythm{};
+    assert(rhythm.update(1000,0,1,1000,"庆祝"));
+    assert(!rhythm.update(1900,0,1,1200,"庆祝一下"));
+    assert(!rhythm.update(2900,0,1,2200,"庆祝一下。"));
+    assert(!rhythm.update(3900,0,2,2400,"… !"));
+    assert(rhythm.update(3950,0,2,2600,"… !停"));
+    assert(rhythm.update(4000,1));
+    assert(!rhythm.update(4200,1));
+    assert(!rhythm.update(5000,1,2,2700,"… !停下"));
+    assert(rhythm.update(6100,1,3,0,"等一下"));
+    assert(rhythm.update(6200,2,3,0,"等一下。"));
+}
+
 int main() {
+    behavior_tests();
     volume_tests();
     constexpr int low[] = {20, 20}, high[] = {1000, 1000};
     const auto shake = [&](int y, int p, unsigned power = 80) {
@@ -81,8 +133,10 @@ int main() {
             assert(path.count==3 && step>=8 && step<=19);
             assert(path.points[0].yaw==start+step && path.points[1].yaw==start-step);
             assert(path.points[2].yaw==start);
-            for (auto point : path.points)
+            for (unsigned i=0;i<path.count;++i) {
+                const auto point=path.points[i];
                 assert(point.pitch==709 && point.yaw>=307 && point.yaw<=563);
+            }
         }
     }
     // A tighter factory limit always wins.

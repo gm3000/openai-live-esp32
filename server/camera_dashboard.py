@@ -17,6 +17,7 @@ import time
 from visual_context import Scene
 import sqlite3
 import home_tools
+import behaviors
 import tool_receipts
 from visual_prompts import DEFAULTS, updated
 
@@ -353,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
             print('Home web POST', code, flush=True)
 
     def do_POST(self):
-        if self.path not in ('/prompts', '/profile', '/home'):
+        if self.path not in ('/prompts', '/profile', '/home', '/behaviors'):
             return self.send_error(404)
         if (self.headers.get('Host') != self.server.host
                 or self.headers.get('Origin') != 'http://' + self.server.host
@@ -365,6 +366,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 12288:
                 raise ValueError()
             request = json.loads(self.rfile.read(size).decode('utf-8'))
+            if self.path == '/behaviors':
+                saved = behaviors.save(request)
+                if saved is None:
+                    return self.send_error(409)
+                return self.reply('application/json', json.dumps(saved).encode())
             if self.path == '/home':
                 result = home_tools.web_update(request, include_state=True)
                 if 'error' in result:
@@ -406,6 +412,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/':
             data = self.server.page
             mime = 'text/html; charset=utf-8'
+        elif self.path == '/motion':
+            data = (HERE/'behavior.html').read_bytes()
+            mime = 'text/html; charset=utf-8'
+        elif self.path == '/behaviors':
+            try:
+                data = json.dumps(behaviors.snapshot()).encode()
+            except (ValueError, OSError, RecursionError):
+                return self.send_error(503)
+            mime = 'application/json'
         elif self.path == '/tools':
             data = json.dumps(tool_receipts.history.snapshot()).encode()
             mime = 'application/json'

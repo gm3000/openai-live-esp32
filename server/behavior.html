@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>动作库 · StackChan</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff2ef;color:#172d28;font:15px/1.6 -apple-system,"PingFang SC",sans-serif}
+main{max-width:960px;margin:auto;padding:5vh 4vw}a,output{color:#17644d}h1{margin:14px 0 2px}p{margin:0 0 20px;color:#46645a}
+.wrap{display:grid;grid-template-columns:1.1fr 1fr;gap:20px}
+section,fieldset{min-width:0;margin:0;padding:22px;border:1px solid #dce4df;border-radius:18px;background:white}
+button,select{font:inherit;border:none;color:inherit;background:#e3ebe6;border-radius:10px;padding:10px 16px;cursor:pointer}
+select{display:block;width:100%;margin:6px 0 20px}label{display:block;font-weight:600}output{float:right;font-variant-numeric:tabular-nums}
+input{display:block;width:100%;margin:14px 0 24px;accent-color:#167459}
+button:disabled{opacity:.5;cursor:default}#save,#play{background:#14634e;color:white}
+.actions{display:flex;gap:8px;flex-wrap:wrap}#msg{margin:15px 0 0;font-size:14px}
+.stage{display:grid;place-items:center;height:235px;perspective:450px;background:radial-gradient(#effaf0,#dfeae4);border-radius:12px;overflow:hidden}
+#head{position:relative;width:144px;height:120px;transform-origin:50% 90% -36px;background:#101a22;border:9px solid #fff9e9;border-radius:24px;box-shadow:0 4px #c9c0ab,0 18px 24px #22332b30}
+#head:before{content:"";position:absolute;left:24px;top:33px;width:13px;height:24px;background:#fff6e4;border-radius:8px;box-shadow:65px 0 #fff6e4}
+#head:after{content:"";position:absolute;left:52px;top:56px;width:18px;height:9px;border-radius:0 0 18px 18px;border:3px solid #fff6e4;border-top:0}
+#track{height:5px;background:#e3ebe6;margin:20px 0;border-radius:4px}#bar{height:100%;width:0;background:#209571}
+#time{float:right;line-height:42px}small{display:block;margin-top:16px;color:#46645a}
+@media(max-width:680px){.wrap{grid-template-columns:1fr}.stage{height:180px}section,fieldset{padding:16px}main{padding-top:20px}}
+</style>
+<main>
+<a href="/">← 返回机器人控制台</a>
+<h1>动作库</h1>
+<p>仅模拟头部轨迹。保存后从下一通 Live 生效，仍需打开动作开关。</p>
+<div class="wrap">
+<section>
+<div class="stage"><div id="head"></div></div>
+<div id="track"><div id="bar"></div></div>
+<span id="time"></span><button disabled id="play">▶ 模拟播放</button>
+<small>以正面居中、满强度预览。实际幅度取决于模型选择和头部余量，显示时长不含舵机停稳时间。</small>
+</section>
+<fieldset id="fields" disabled>
+<label>动作模板<select id="which"></select></label>
+<label>幅度上限<output id="amp"></output><input id="gain" type="range" min="60" max="100"></label>
+<label>每段额外放慢<output id="slow"></output><input id="delay" type="range" min="0" max="200" step="10"></label>
+<div class="actions"><button id="reset">重置此项</button><button id="save" disabled>保存更改</button></div>
+<p role="status" id="msg">载入中…</p>
+</fieldset>
+</div>
+<small>实机测试时请保持底座直立、头部四周留空。进入通话，开启动作后说「<span id="sample"></span>」。如有异响或阻挡，立即关动作并断电。</small>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let before,settings,scores,frame;
+const current=()=>$('which').value;
+function segments(){
+ const [gain,delay]=settings[current()];
+ return [...scores[current()][2],[0,0,0]].map(([x,y,hold])=>
+   ({x:x*gain/320,y:y*gain/320,hold,ms:400+delay}));
+}
+function pose(x,y){
+ $('head').style.transform='rotateY('+x+'deg) rotateX('+y+'deg)';
+}
+function refresh(){
+ cancelAnimationFrame(frame);pose(0,0);$('bar').style.width='0';
+ const name=current(),[gain,delay]=settings[name];
+ $('gain').value=gain;$('delay').value=delay;
+ $('amp').value=gain+'%';$('slow').value=delay+' ms';
+ $('save').disabled=JSON.stringify(before)===JSON.stringify(settings);
+ $('time').textContent=(segments().reduce((sum,p)=>sum+p.ms+p.hold,0)/1000).toFixed(2)+' 秒';
+ $('sample').textContent='请用表情工具做一次 '+name+' 动作';
+ $('msg').textContent=$('save').disabled?'':'有未保存的调整';
+}
+$('which').onchange=refresh;
+$('gain').oninput=$('delay').oninput=()=>{
+ settings[current()]=[Number($('gain').value),Number($('delay').value)];refresh();
+};
+$('reset').onclick=()=>{settings[current()]=[100,scores[current()][1]];refresh()};
+$('play').onclick=()=>{
+ refresh();
+ const points=segments(),start=performance.now(),total=points.reduce((s,p)=>s+p.ms+p.hold,0);
+ function tick(now){
+  let t=Math.max(0,now-start),x=0,y=0;
+  $('bar').style.width=Math.min(100,100*t/total)+'%';
+  for(const p of points){
+   if(t<p.ms+p.hold){
+    const a=Math.min(1,t/p.ms),b=a*a*(3-2*a);
+    pose(x+(p.x-x)*b,y+(p.y-y)*b);frame=requestAnimationFrame(tick);return;
+   }
+   t-=p.ms+p.hold;x=p.x;y=p.y;
+  }
+  pose(0,0);
+ }
+ frame=requestAnimationFrame(tick);
+};
+async function load(write){
+ $('fields').disabled=true;
+ try{
+  const opt=write?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({before,settings})}:{};
+  const response=await fetch('/behaviors',{...opt,signal:AbortSignal.timeout(5000)});
+  if(response.status===409){$('msg').textContent='其他页面已修改，请刷新后再试。';return}
+  if(!response.ok)throw Error();
+  const data=await response.json();
+  scores=data.scores;before=data.settings;settings=JSON.parse(JSON.stringify(before));
+  if(!write)for(const [key,[name]] of Object.entries(scores))$('which').add(new Option(name,key));
+  $('play').disabled=false;refresh();
+  if(write)$('msg').textContent='已保存，下次接通生效。';
+ }catch{$('msg').textContent=write?'保存未确认，请刷新核对。':'加载失败，请刷新重试。'}
+ finally{$('fields').disabled=!settings}
+}
+$('save').onclick=()=>load(true);
+load(false);
+</script></html>

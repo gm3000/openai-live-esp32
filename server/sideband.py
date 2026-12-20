@@ -60,6 +60,7 @@ class Budget:
     def __init__(self, gestures=False, multimodal=False, contextual=False, clock=False, demand_only=False):
         self.limit = keyframes.Limit()
         self.alpha_view = False
+        self.alpha_behavior = False
         self.demand_only = demand_only
         self.clock = clock
         self.contextual = contextual
@@ -505,7 +506,14 @@ class Observer:
                             # VIEW_READY / VIEW_OFF carry changes of sharing state.
                             # Do not repeat an unrelated switch instruction on every clock tick.
                             notice += (' SWITCHES tracking=%d actions=%d。' % switches)
-                            if not self.frames.active:
+                            if self.budget.alpha_behavior:
+                                notice += '仅更新状态，不执行或播报。'
+                                if switches[1]:
+                                    notice += ('动作已允许，尚未执行。后续每次用户要求回正先委派 center_head，'
+                                               '表情或庆祝先委派 set_expression。等该次执行回执，未确认勿称完成。')
+                                if not self.frames.active:
+                                    notice += 'view=0，仅本地。'
+                            elif not self.frames.active:
                                 notice += ('view=0，仅本地。tracking 是眼神追踪。'
                                            '用户单独要求开启看物时，先委派 set_view，再根据设备回执回答。')
                         else:

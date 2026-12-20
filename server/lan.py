@@ -476,6 +476,7 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                                             clock=getattr(channel, 'alpha_agent', False))
                             budget.alpha_vision = True
                             budget.alpha_view = channel.alpha_view
+                            budget.alpha_behavior = getattr(channel, "alpha_behavior", False)
                             if sid and getattr(channel, 'direct_home', False):
                                 from home_tools import DirectHome
                                 budget.direct_home = DirectHome(sid)
