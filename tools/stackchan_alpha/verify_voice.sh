@@ -7,10 +7,10 @@ cd "$previous"
 test "$(stat -f %z factory.bin)" = 16777216
 shasum -a 256 -c factory.sha256
 case ${1:-voice} in
-  voice) cd "$A/voice"; version=12.0.2; symbols=build/alpha.symbols ;;
+  voice) cd "$A/voice"; version=15.8.1-cpp; symbols=build/alpha.symbols ;;
   moon13-voice|moon13-voice.*)
     [[ "$1" =~ ^moon13-voice(\.[a-zA-Z0-9]+)?$ ]] || exit 1
-    cd "$A/$1"; version=13.5.0; symbols=build/probe.symbols
+    cd "$A/$1"; version=15.8.1; symbols=build/probe.symbols
     for fn in math compare points seconds second strength state beat cue panel_ms probe host_check; do
         grep -q " T sc_${fn}$" "$symbols"
     done ;;
@@ -34,7 +34,7 @@ if grep -E 'nvs_flash_erase\(|^[ ]+servo_init\(\);' main/hal/hal.cpp ||
 grep -q ' T gpt_live_run$' "$symbols"
 grep -q ' T psa_aead_encrypt$' "$symbols"
 grep -q ' T sc_channel$' "$symbols"
-for symbol in stackchan_zh esp_video_init esp_video_deinit jpeg_enc_process _binary_icon_ai_agent_bin_start _binary_icon_indicator_left_bin_start _binary_icon_indicator_right_bin_start; do
+for symbol in stackchan_zh sc_label sc_digits sc_happy esp_video_init esp_video_deinit jpeg_enc_process _binary_icon_ai_agent_bin_start _binary_icon_indicator_left_bin_start _binary_icon_indicator_right_bin_start; do
     grep -q " $symbol$" "$symbols"
 done
 grep -q '_ZN9stackchan12execute_tool' "$symbols"
@@ -53,7 +53,7 @@ schema += [extra['timer'], extra['view'],extra['volume']]
 stage.declare(schema)
 packed = json.dumps(schema, separators=(',', ':')).encode()
 app = pathlib.Path(sys.argv[1]).read_bytes()
-if b'StackChan Alpha 12 stage' not in app or b'StackChan Alpha 7 LAN home' in app or ('Alpha'+sys.argv[3]).encode() not in app:
+if b'StackChan Alpha 15 ui' not in app or b'StackChan Alpha 7 LAN home' in app or ('Alpha'+sys.argv[3]).encode() not in app:
     raise SystemExit('Unexpected Alpha behavior profile')
 if b'Volume ok=' not in app or b'Live speaker base=' not in app or b'Shake incomplete.' not in app:
     raise SystemExit('Missing Live speaker level or shake feedback check')

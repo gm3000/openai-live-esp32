@@ -6,6 +6,7 @@
 #include "client_tools.hpp"
 #include <cassert>
 #include "SoundFocus.hpp"
+#include "DynamicUI.hpp"
 #include "GccPhat.hpp"
 
 using namespace stackchan;
@@ -395,6 +396,19 @@ static void sound_focus_tests() {
 
 #include "Stage.hpp"
 static void stage_tests() {
+    stage::Stopwatch watch;
+    stage::Scene op;
+    assert(stage::parse(R"({"op":"watch_start","title":"","text":"","value":0})",op));
+    watch.apply(op.kind,500);
+    watch.apply(stage::WatchStart,800);
+    watch.apply(stage::WatchStatus,900);
+    assert(watch.running && watch.read(1500)==1000);
+    watch.apply(stage::WatchStop,1700);
+    watch.apply(stage::WatchStop,2200);
+    assert(!watch.running && watch.read(3200)==1200 && watch.visible(6699));
+    assert(!watch.visible(6700) && watch.read(6800)==1200);
+    watch.apply(stage::WatchStart,7200);
+    assert(watch.read(7200)==0);
     stage::Player p;
     stage::Scene s;
     assert(!stage::parse(R"({"op":"progress","title":"a","text":"","value":101})",s));
@@ -501,6 +515,29 @@ static void stage_tests() {
 }
 
 int main() {
+    {
+        dynamic_ui::Bus b;
+        b.boot=7;
+        b.poll(1000);
+        uint8_t packet[960]{};
+        assert(b.take(packet,1000) && !memcmp(packet,"U150",4));
+        assert(!b.take(packet,1899) && b.take(packet,1900));
+        uint8_t response[960]{};
+        memcpy(response,"V150",4);
+        b.accept(response,2000);
+        assert(b.pending==1);
+        response[4]=1;
+        response[12]=2;
+        response[13]=100;
+        response[29]='T';
+        b.accept(response,2000);
+        assert(!b.pending && b.view.visible(2099));
+        b.poll(7100);
+        assert(!b.view.mode && !b.view.visible(7100));
+        b.enqueue("{}",8000);
+        b.poll(10200);
+        assert(b.error && !b.pending);
+    }
   stage_tests();
     gcc_tests();
     reversal_tests();

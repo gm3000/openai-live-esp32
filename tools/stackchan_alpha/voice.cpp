@@ -28,7 +28,11 @@
 #include "../../examples/stackchan/main/StatusIcons.hpp"
 #include "alpha_face.hpp"
 #include "Stage.hpp"
+#include "DynamicUI.hpp"
 LV_FONT_DECLARE(stackchan_zh);
+LV_FONT_DECLARE(sc_label);
+LV_FONT_DECLARE(sc_happy);
+LV_FONT_DECLARE(sc_digits);
 
 extern "C" esp_err_t __wrap_nvs_flash_erase() { return ESP_ERR_NOT_SUPPORTED; }
 extern "C" esp_err_t __wrap_nvs_flash_erase_partition(const char *) { return ESP_ERR_NOT_SUPPORTED; }
@@ -36,9 +40,9 @@ extern "C" esp_err_t __wrap_nvs_flash_erase_partition(const char *) { return ESP
 uint32_t alpha_tx_starvations();
 namespace {
 #ifdef STACKCHAN_MOON13
-constexpr char tag[] = "Alpha13.5.0";
+constexpr char tag[] = "Alpha15.8.1";
 #else
-constexpr char tag[] = "Alpha12.0.2";
+constexpr char tag[] = "Alpha15.8.1-cpp";
 #endif
 static_assert(LIVE_MAX_FUNCTION_TOOLS == 11);
 AudioCodec *codec;
@@ -155,11 +159,12 @@ esp_err_t play(void *, const int16_t *pcm, size_t count) {
 
 lv_obj_t *button(lv_obj_t *screen, const char *text, int x, uint32_t color) {
     auto *b = lv_button_create(screen);
-    lv_obj_set_size(b, 94, 46);
+    lv_obj_set_size(b, 74, 46);
     lv_obj_align(b, LV_ALIGN_CENTER, x, 0);
     lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
     auto *label = lv_label_create(b);
-    lv_obj_set_style_text_font(label, &stackchan_zh, 0);
+    lv_obj_set_style_radius(b, 17, 0);
+    lv_obj_set_style_text_font(label, &sc_label, 0);
     lv_label_set_text(label, text);
     lv_obj_center(label);
     lv_obj_add_event_cb(b, [](lv_event_t *e) {
@@ -546,8 +551,9 @@ void screen_init() {
     lv_obj_add_event_cb(touch, swipe, LV_EVENT_LONG_PRESSED, nullptr);
     lv_obj_add_event_cb(touch, swipe, LV_EVENT_RELEASED, nullptr);
     controls = face::FaceDrawing::box(screen, 320, 58, 0, false);
-    back = button(controls, "返回", -104, 0x36465b);
-    actions = button(controls, "动作关", -104, 0x36465b);
+    init_apps(screen,controls);
+    back = button(controls, "返回", -120, 0x36465b);
+    actions = button(controls, "动作关", -120, 0x36465b);
     lv_obj_add_flag(actions, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(actions, [](lv_event_t *e) {
         if (lv_event_get_code(e) == LV_EVENT_SHORT_CLICKED) actions_off();
@@ -563,9 +569,9 @@ void screen_init() {
             }
         }
     }, LV_EVENT_ALL, nullptr);
-    start = button(controls, "开始", 0, 0x00745d);
-    stop = button(controls, "挂断", 0, 0xbb3648);
-    tracking = button(controls, "追踪关", 104, 0x36465b);
+    start = button(controls, "开始", -40, 0x00745d);
+    stop = button(controls, "挂断", -40, 0xbb3648);
+    tracking = button(controls, "追踪关", 40, 0x36465b);
     lv_obj_add_event_cb(tracking, [](lv_event_t *e) {
         if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED && !alpha_vision::enabled())
             alpha_vision::enable(true, !in_call);
@@ -779,7 +785,10 @@ void render(const live_esp32_status_t &s, bool wifi) {
     lv_obj_set_flag(actions, LV_OBJ_FLAG_HIDDEN, !s.busy);
     lv_obj_set_state(actions, LV_STATE_DISABLED, !allowed);
     lv_obj_set_state(start, LV_STATE_DISABLED, !wifi);
-    lv_obj_set_state(back, LV_STATE_DISABLED, timer_state.total!=0);
+    {
+        std::lock_guard<std::mutex> lock(ui::bus.lock);
+        lv_obj_set_state(back, LV_STATE_DISABLED, ui::bus.view.mode!=0);
+    }
 }
 
 }
@@ -806,9 +815,7 @@ extern "C" void gpt_live_run() {
         if (strcmp(name,"countdown"))
             return stackchan::execute_tool(ctx,name,args,out,cap,cancelled,token);
         if (!face::chat_active || !cancelled || cancelled(token)) return ESP_ERR_INVALID_STATE;
-        bool ok=hybrid::countdown.request(args,esp_timer_get_time()/1000,out,cap);
-        ESP_LOGI(tag,"Countdown accepted=%d",ok);
-        return ok ? ESP_OK : ESP_ERR_INVALID_ARG;
+        return app_request(args,out,cap,cancelled,token);
     };
     cfg.sideband_tool = [](const char *name) {
         if (!strcmp(name,"host_home")) return true;
@@ -817,7 +824,7 @@ extern "C" void gpt_live_run() {
         return !strcmp(name, "get_visual_context") && alpha_vision::enabled();
     };
     cfg.model = "gpt-live-1.1";
-    cfg.instructions = "StackChan Alpha 12 stage";
+    cfg.instructions = "StackChan Alpha 15 ui";
     cfg.responses_model = "gpt-6-luna";
     cfg.wake_on_speech = true;
     cfg.idle_timeout_s = 30;

@@ -126,6 +126,7 @@ icons = ('icon_ai_agent', 'icon_indicator_left', 'icon_indicator_right')
 lookup = ''
 with p.open('a') as f:
     f.write('''target_sources(${COMPONENT_LIB} PRIVATE "$ENV{HOME}/.local/share/stackchan-v01/font/stackchan_zh.c")
+include("$ENV{LIVE_SDK_ROOT}/tools/stackchan_alpha/app_fonts.cmake")
 ''')
     for name in icons:
         f.write(f'target_add_binary_data(${{COMPONENT_LIB}} "assets/assets_bin/{name}.bin" BINARY)\n')

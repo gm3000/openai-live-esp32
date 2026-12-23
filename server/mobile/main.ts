@@ -1,15 +1,27 @@
 import {relayMode,routeStatus,reportRoute,monitorAudio,hasRelay,waitForCandidates} from './route'
 import {animate,sample,pose,interrupt} from "./face"
-import {timer,stage,endGame,clearTimer,dismiss} from "./screen"
+import {app,stage,endGame,timerActive,dismiss,watchActive} from "./screen"
 const byId=(id:string)=>document.getElementById(id)!
 const btn=(id:string)=>byId(id) as HTMLButtonElement
 const call=btn('call'), mute=btn('mute'), cc=btn('cc'), remote=byId('remote') as HTMLAudioElement
 const pair=byId('pair') as HTMLFormElement, pin=byId('pin') as HTMLInputElement
 const state=byId('state'),caption=byId('caption'),menu=document.querySelector('dialog')!
 let current:Call|undefined,paired=false
+const background=byId("background") as HTMLSelectElement
+const keepCall=()=>background.value==="keep"
+try{if(localStorage.getItem("keep-live")==="yes")background.value="keep"}catch{}
+background.onchange=()=>{
+  try{localStorage.setItem("keep-live",keepCall()?"yes":"no")}catch{}
+}
+
 type Call={pc:RTCPeerConnection,dc:RTCDataChannel,ctx:AudioContext,session:string,mic?:MediaStream,
  analyser?:AnalyserNode,timeout?:number,abort:AbortController,live:boolean,standby:boolean,muted:boolean,blocked:boolean}
 function ready(ok:boolean){
+  if(!ok){
+    background.value="end"
+    try{localStorage.removeItem("keep-live")}catch{}
+  }
+  btn('watch').hidden=!ok
   paired=ok;pair.hidden=ok;byId('bottom').hidden=!ok;call.disabled=!ok
   byId('settings').hidden=!ok;state.textContent=ok?'就绪':'家庭配对'
 }
@@ -34,12 +46,16 @@ function stopPreview(){
   caption.textContent=""
   state.textContent="就绪"
 }
+btn('watch').onclick=()=>{
+  stopPreview()
+  void app({op:watchActive()?'watch_stop':'watch_start'})
+}
 byId('settings').onclick=()=>{
-  byId('preview').hidden=!paired||!!current||!!timer('status',0).seconds
+  byId('preview').hidden=!paired||!!current||timerActive()
   menu.showModal()
 }
 btn('play-preview').onclick=()=>{
-  if(current||!paired||timer('status',0).seconds)return
+  if(current||!paired||timerActive())return
   stopPreview()
   menu.close()
   const demo=(byId('scene') as HTMLSelectElement).value
@@ -52,7 +68,8 @@ btn('play-preview').onclick=()=>{
   else stage({op:'number',title:'幸运数字',text:'',value:88})
 }
 btn('back').onclick=()=>menu.close()
-btn('clear').onclick=()=>{clearTimer();menu.close()}
+btn('clear').onclick=()=>{void app({op:watchActive()?'watch_stop':'cancel'});menu.close()}
+btn('apps').onclick=()=>{stopPreview();menu.close();void app({op:'menu'})}
 btn('logout').onclick=async()=>{
   finish();menu.close()
   try{await post("/logout",{});ready(false)}catch{caption.textContent="解除失败，请重试"}
@@ -60,7 +77,8 @@ btn('logout').onclick=async()=>{
 function finish(reason=""){
   const c=current;current=undefined;routeStatus()
   if(c){
-    if(c.dc.readyState==="open")c.dc.send(JSON.stringify({type:"session.close",event_id:"end_"+Date.now()}))
+    void app({op:"hangup"})
+    try{if(c.dc.readyState==="open")c.dc.send(JSON.stringify({type:"session.close",event_id:"end_"+Date.now()}))}catch{/* Already disconnected. */}
     c.mic?.getTracks().forEach(t=>t.stop())
     remote.pause();remote.srcObject=null
     clearTimeout(c.timeout);c.abort.abort();c.pc.close();void c.ctx.close()
@@ -81,8 +99,10 @@ function events(c:Call){
     const a=JSON.parse(item.arguments)
     switch(item.name){
       case "set_expression":pose(a.emotion,a.gesture,a.duration_ms,a.intensity,a.next_emotion,a.carry_seconds);return {ok:true}
-      case "stage":return stage(a)
-      case "countdown":return timer(a.op,a.seconds)
+      case "stage":
+        if(['story','guess','try'].includes(a.op))return stage(a)
+        return app(a)
+      case "countdown":return app(a)
       case "clock":return {time:new Date().toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})}
       case "host_home":return post('/home',{session:c.session,call:item.call_id,delegation:id,args:item.arguments},c.abort.signal)
       default:throw Error()
@@ -199,19 +219,41 @@ mute.onclick=()=>{
   mute.setAttribute("aria-pressed",String(current.muted))
 }
 cc.onclick=()=>{caption.hidden=!caption.hidden;cc.setAttribute("aria-pressed",String(!caption.hidden))}
-byId('stage').onclick=async()=>{
+function resumeAudio(c:Call){
+  // Never request a new microphone or change the user's mute state on return.
+  void c.ctx.resume().catch(()=>{})
+  if(!remote.srcObject)return
+  void remote.play().then(()=>{if(current===c)c.blocked=false}).catch(()=>{
+    if(current===c&&!document.hidden)c.blocked=true
+  })
+}
+byId('stage').onclick=()=>{
   stopPreview()
-  const c=current
-  if(!c)return
-  try{await c.ctx.resume();await remote.play();c.blocked=false}catch{caption.textContent="请再轻点一次恢复声音"}
+  if(current)resumeAudio(current)
 }
 window.addEventListener("pagehide",()=>finish())
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&current)finish("已结束通话")})
+document.addEventListener("visibilitychange",()=>{
+  const c=current
+  if(!c)return
+  if(document.hidden){
+    if(!keepCall()||!c.live)finish("已结束通话")
+    return
+  }
+  if(!c.live)return
+  if(c.dc.readyState==="closed"||["failed","closed"].includes(c.pc.connectionState)||
+      c.mic?.getAudioTracks().some(t=>t.readyState==="ended")){
+    finish("通话已中断，请重新开始")
+    return
+  }
+  resumeAudio(c)
+})
 function draw(now:number){
   const c=current,level=sample(c?.analyser)
   if(c?.live){
-    const label=c.blocked?"轻点脸部恢复声音":c.muted?"已静音":level>.05?"说话中":c.standby?"待机 · 说你好唤醒":"聆听中"
-    if(state.textContent!==label)state.textContent=label
+    const micPaused=!c.muted&&c.mic?.getAudioTracks().some(t=>t.muted)
+    const label=c.blocked?"轻点脸部恢复声音":c.muted?"已静音":micPaused?"麦克风暂停":level>.05?"说话中":c.standby?"待机 · 说你好唤醒":"聆听中"
+    const display=keepCall()&&!c.blocked?label+" · 可后台":label
+    if(state.textContent!==display)state.textContent=display
   }
   if(previewUntil&&now>=previewUntil)stopPreview()
   animate(now,previewUntil ? .22+.14*Math.sin(now/85):level);requestAnimationFrame(draw)

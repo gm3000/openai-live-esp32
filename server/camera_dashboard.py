@@ -354,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
             print('Home web POST', code, flush=True)
 
     def do_POST(self):
-        if self.path not in ('/prompts', '/profile', '/home', '/behaviors'):
+        if self.path not in ('/ui', '/prompts', '/profile', '/home', '/behaviors'):
             return self.send_error(404)
         if (self.headers.get('Host') != self.server.host
                 or self.headers.get('Origin') != 'http://' + self.server.host
@@ -366,6 +366,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 12288:
                 raise ValueError()
             request = json.loads(self.rfile.read(size).decode('utf-8'))
+            if self.path == '/ui':
+                import ui_apps
+                return self.reply('application/json',json.dumps(ui_apps.web('preview',request,preview=True)).encode())
             if self.path == '/behaviors':
                 saved = behaviors.save(request)
                 if saved is None:
@@ -412,6 +415,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/':
             data = self.server.page
             mime = 'text/html; charset=utf-8'
+        elif self.path in ('/fonts/happy.ttf','/fonts/digits.ttf','/fonts/fredoka.txt','/fonts/zcoolkuaile.txt'):
+            data = (HERE/'mobile/public'/self.path[1:]).read_bytes()
+            mime = 'font/ttf' if self.path.endswith('.ttf') else 'text/plain; charset=utf-8'
+        elif self.path == '/apps':
+            data = (HERE/'apps.html').read_bytes()
+            mime = 'text/html; charset=utf-8'
         elif self.path == '/motion':
             data = (HERE/'behavior.html').read_bytes()
             mime = 'text/html; charset=utf-8'
@@ -455,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', mime)
         self.send_header('Cache-Control','no-store')
         self.send_header('Cross-Origin-Resource-Policy','same-origin')
-        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'")
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
         self.wfile.write(data)

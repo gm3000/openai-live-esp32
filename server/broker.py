@@ -200,7 +200,7 @@ ALPHA_VIEW = 'StackChan Alpha 7 VIEW'
 ALPHA_VOLUME = 'StackChan Alpha 7 volume'
 ALPHA_BEHAVIOR = 'StackChan Alpha 8 behavior'
 ALPHA_NATURAL = 'StackChan Alpha 9 natural'
-ALPHA_PROFILES = (stage.PROFILE, ALPHA_NATURAL, ALPHA_BEHAVIOR, ALPHA_VISION, ALPHA_MOTION, ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME)
+ALPHA_PROFILES = (stage.DYNAMIC, stage.WATCH, stage.PROFILE, ALPHA_NATURAL, ALPHA_BEHAVIOR, ALPHA_VISION, ALPHA_MOTION, ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME)
 
 
 def alpha_agent_session(direct=False, *, view=False, volume=False, behavior=False, modern=True):
@@ -311,7 +311,9 @@ def checked_offer(body, social=False):
     session = doc['session']
     if session.get('instructions') in ALPHA_PROFILES:
         direct = session['instructions'] == ALPHA_LAN
-        present = session['instructions'] == stage.PROFILE
+        dynamic = session['instructions'] == stage.DYNAMIC
+        watch = dynamic or session['instructions'] == stage.WATCH
+        present = watch or session['instructions'] == stage.PROFILE
         modern = present or session['instructions'] == ALPHA_NATURAL
         behavior = modern or session['instructions'] == ALPHA_BEHAVIOR
         volume = behavior or session['instructions'] == ALPHA_VOLUME
@@ -322,7 +324,7 @@ def checked_offer(body, social=False):
             raise ValueError('Agent requires paired social service')
         config = alpha_agent_session(direct, view=view, volume=volume, behavior=behavior, modern=modern) if agent else (alpha_motion_session() if motion else alpha_vision_session())
         if present:
-            config['instructions'] = stage.PROFILE
+            config['instructions'] = session['instructions']
             tools = config['delegation']['responses']['tools']
             search = tools.pop()
             stage.declare(tools)
@@ -477,7 +479,9 @@ def checked_offer(body, social=False):
                 ' 左侧环弧 arc_l, 右侧环弧 arc_r, vee/inv_v 双挑, soft_no/firm_no 摇头, nod_l 左点头, nod_r 右点头, '
                 'salute 致意, hello 招呼, giggle 偷笑, agree 赞同, listen 侧听, wonder 探望, relief 释然, scan 环顾.')
         if present:
-            stage.expand(config)
+            if watch:
+                config['instructions'] = config['instructions'].replace("倒计时、计时","倒计时")
+            stage.expand(config, watch=watch, dynamic=dynamic)
         return json.dumps(dict(session=config, transport=transport(doc)),
                           separators=(',', ':'), ensure_ascii=False).encode()
     if session.get('instructions') == 'StackChan Alpha 4 face':
@@ -747,7 +751,7 @@ def exchange(stream, channel, kind, create=signal_offer, social=False):
         offer = checked_offer(request, social)
         profile = json.loads(request)['session'].get('instructions')
         if profile in ALPHA_PROFILES:
-            if profile == stage.PROFILE:
+            if profile in (stage.PROFILE, stage.WATCH, stage.DYNAMIC):
                 profile = ALPHA_NATURAL
             channel.alpha_vision = True
             channel.semantic = profile == ALPHA_NATURAL

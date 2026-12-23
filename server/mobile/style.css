@@ -50,3 +50,19 @@ progress{display:block;margin:22px auto;width:80%;max-width:480px;accent-color:v
 @media(max-height:520px){dialog{max-height:90dvh;overflow:auto}}
 
 #quality{color:#c8d6e4;font-size:14px;line-height:1.6;text-align:left;font-variant-numeric:tabular-nums}
+
+#shortcuts{display:flex;gap:8px;align-items:center}
+#watch{height:44px;padding:0 12px;gap:5px;font-size:14px;color:var(--mint);background:#65ebc014;border:1px solid #65ebc038}
+#watch svg{width:18px;height:18px;stroke-width:1.8}
+#watch.running{color:#ffaaa5;background:#ff787e19;border:1px solid #ff787e50}
+@font-face{font-family:Happy;src:url('/fonts/happy.ttf') format('truetype');font-display:swap}
+@font-face{font-family:Digits;src:url('/fonts/digits.ttf') format('truetype');font-display:swap}
+#watch-panel{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:clamp(12px,4vmin,32px);width:100%;min-width:0;text-align:center;font-family:Happy,system-ui}
+#watch-title{color:var(--mint);font-size:clamp(24px,6vmin,38px);letter-spacing:.05em;overflow-wrap:anywhere}
+#elapsed{max-width:100%;font-size:min(15vw,12vh,100px);line-height:1.12;overflow-wrap:anywhere}
+#elapsed.clock{font: min(17vw,14vh,120px)/1.1 Digits,Happy,system-ui;white-space:nowrap}
+#elapsed.text{font-size:clamp(24px,7vmin,44px);line-height:1.3}
+#app-actions{display:flex;justify-content:center;gap:8px;width:100%}
+#app-actions button,#app-actions button:first-child{height:52px;min-width:0;padding:0 clamp(8px,3vw,22px);font-size:clamp(20px,5.4vmin,28px);font-weight:400;border:1px solid #65ebc047;background:#65ebc015;color:var(--mint)}
+#app-actions button:first-child{background:#65ebc0;color:#092b22}
+@media(max-height:450px){#watch-title{display:none}#app-actions button,#app-actions button:first-child{height:36px}#watch-panel{gap:4px}#elapsed,#elapsed.text{font-size:24px}#elapsed.clock{font-size:min(14vw,14vh)}}

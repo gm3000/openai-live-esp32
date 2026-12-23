@@ -52,6 +52,11 @@ def test_pairing(monkeypatch):
         status,header,_=send('/pair',{'code':'00001234'})
         assert status==200 and all(s in header for s in ['HttpOnly','Secure','SameSite=Strict'])
         cookie=header.split(';')[0]
+        req=dict(op='menu',v=1,caps=7,id=1,page='c'*24)
+        assert send('/ui',req)[0]==401
+        assert send('/ui',req,cookie,origin='https://other')[0]==403
+        status,_,screen=send('/ui',req,cookie)
+        assert status==200 and screen['title']=='应用' and 'apps' not in screen
         assert send('/home',{},cookie)[0]==409
         assert send('/offer',dict(grant='invalid'),cookie)[0]==403
         status,_,body=send('/offer',dict(sdp='test'),cookie)

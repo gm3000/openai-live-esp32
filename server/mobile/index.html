@@ -15,8 +15,12 @@
 <body>
 <main>
 <header><div id="status" role="status"><i></i><span id="state">正在连接</span><small id="route-badge"></small></div>
-<button class="round" id="settings" aria-label="更多选项"><svg viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3.5"/></svg></button></header>
-<section id="stage"><canvas id="face" width="720" height="460" aria-label="小苹果的表情"></canvas>
+<div id="shortcuts"><button id="watch" aria-label="开始计时" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m6 2 2-2m-8 8 3-4"/></svg><span>计时</span></button>
+<button class="round" id="settings" aria-label="更多选项"><svg viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3.5"/></svg></button></div></header>
+<section id="stage">
+<div id="watch-panel" hidden><div id="watch-title">正在计时</div>
+<output id="elapsed" aria-live="off">00:00:00.0</output>
+<progress id="app-progress" max="100" hidden></progress><div id="app-actions"></div></div><canvas id="face" width="720" height="460" aria-label="小苹果的表情"></canvas>
 <div id="card" hidden><b></b><strong></strong><progress max="100" hidden></progress></div>
 </section>
 <section id="bottom">
@@ -30,12 +34,14 @@
 <form hidden id="pair"><h1>你好，我是小苹果</h1><label for="pin">输入 Mac 上的 8 位家庭配对码</label>
 <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9]{8}" required placeholder="········">
 <button>配对这台设备</button><p role="alert" id="error"></p></form>
-<dialog><h2>小苹果</h2>
+<dialog><h2>小苹果</h2><button id="apps">打开应用</button>
 <label class="network">语音连接<select id="route"><option value="direct">浏览器直连</option><option value="relay">Mac mini 中继</option></select></label>
-<p id="route-detail"></p><p id="quality" hidden></p><p>声音只在这台设备上播放。通话时语音会发往 OpenAI，家庭资料和共享清单由家中的 Mac mini 管理。</p><p>切到后台会结束通话。倒计时仅在此页面显示。</p><section id="preview" hidden>
+<p id="route-detail"></p><p id="quality" hidden></p>
+<label class="network">切换应用时<select id="background" aria-describedby="background-note"><option value="end">挂断</option><option value="keep">继续通话</option></select></label>
+<p id="background-note">选择继续后，切换应用或锁屏时麦克风可能继续收音，通话仍会消耗额度。Safari 可能暂停音频。此设置保存在本机。</p><p>声音只在这台设备上播放。通话时语音会发往 OpenAI，家庭资料和共享清单由家中的 Mac mini 管理。</p><p>倒计时仅在此页面显示。</p><section id="preview" hidden>
 <label class="network">本地预览<select id="scene"><option value="pose">惊讶 → 微笑淡出</option><option value="story">故事 · 招手与轻摆</option><option value="card">数字自动收起</option></select></label>
 <button id="play-preview">播放预览 · 不开麦</button></section>
-<button id="clear">清除屏幕计时</button><button id="logout">解除这台设备的配对</button><button id="back">返回</button></dialog>
+<button id="clear">结束当前计时</button><button id="logout">解除这台设备的配对</button><button id="back">返回</button></dialog>
 </main>
 <audio id="remote" autoplay playsinline></audio>
 <script type="module" src="/main.ts"></script>

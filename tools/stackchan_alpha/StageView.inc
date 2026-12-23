@@ -2,6 +2,7 @@
 namespace stage = stackchan::stage;
 std::mutex stage_lock;
 stage::Player player;
+#include "DynamicView.inc"
 lv_obj_t *sheet, *heading, *body, *meter, *fill;
 
 // LVGL draw events run on the GUI thread. Never dereference the tool buffer here.
@@ -44,6 +45,14 @@ void init_stage(lv_obj_t *screen) {
 }
 
 esp_err_t present(const char *args,char *out,size_t cap,bool (*cancelled)(void *),void *token) {
+    if (!args) return ESP_ERR_INVALID_ARG;
+    {
+        std::unique_ptr<cJSON,decltype(&cJSON_Delete)> doc(cJSON_Parse(args),cJSON_Delete);
+        auto op=cJSON_GetObjectItemCaseSensitive(doc.get(),"op");
+        if (!cJSON_IsString(op)) return ESP_ERR_INVALID_ARG;
+        if (strcmp(op->valuestring,"story") && strcmp(op->valuestring,"guess") && strcmp(op->valuestring,"try"))
+            return app_request(args,out,cap,cancelled,token);
+    }
     stage::Scene next;
     if (!stage::parse(args,next)) {
         snprintf(out,cap,"Invalid stage request. No change.");
@@ -124,5 +133,12 @@ int render_stage(uint32_t now,bool live,bool standby,bool interrupt,bool speakin
         }
     }
     if (panel) lv_obj_set_y(sheet,42+drawer.offset/2);
+    if (render_apps(live)) {
+        if (panel) {
+            player.dismiss_panel("app");
+            lv_obj_add_flag(sheet,LV_OBJ_FLAG_HIDDEN);
+        }
+        panel=true;
+    }
     return beat;
 }

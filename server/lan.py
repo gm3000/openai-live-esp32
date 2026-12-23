@@ -1,6 +1,7 @@
 """Paired LAN endpoint for signaling, vision and legacy audio sessions."""
 import argparse
 import metrics
+import ui_apps
 import mic_compare
 import ctypes as C
 import hashlib
@@ -251,6 +252,9 @@ def pump(stream, ch, command, events, worker):
 
 
 def handle_home(stream, channel, data, budget, sid):
+    if data.startswith(b'U150'):
+        stream.send(channel.pack(EVENT, ui_apps.packet(data)))
+        return True
     if not data.startswith(b'H763'):
         return False
     relay = getattr(budget, 'direct_home', None)

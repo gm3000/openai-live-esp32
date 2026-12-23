@@ -8,8 +8,27 @@
 
 namespace stackchan::stage {
 using face::Mood;
-enum Kind { Face, Story, Number, Quiz, Choices, Score, Progress, Card, Math, Answer, Guess, Try, Reset };
-inline constexpr const char *ops[]={"face","story","number","quiz","choices","score","progress","card","math","answer","guess","try","reset"};
+enum Kind { Face, Story, Number, Quiz, Choices, Score, Progress, Card, Math, Answer, Guess, Try, Reset, WatchStart, WatchStop, WatchStatus };
+inline constexpr const char *ops[]={"face","story","number","quiz","choices","score","progress","card","math","answer","guess","try","reset","watch_start","watch_stop","watch_status"};
+
+struct Stopwatch {
+    bool running=false, recorded=false;
+    int64_t start=0, elapsed=0, until=0;
+    int64_t read(int64_t now) const { return running ? now-start : elapsed; }
+    bool visible(int64_t now) const { return running || now<until; }
+    void apply(Kind op,int64_t now) {
+        if (op==WatchStart && !running) {
+            start=now;
+            running=true;
+            recorded=true;
+            until=0;
+        } else if (op==WatchStop && running) {
+            elapsed=now-start;
+            running=false;
+            until=now+5000;
+        }
+    }
+};
 #ifdef STACKCHAN_MOON13
 static_assert(Quiz==3 && Choices==4 && Progress==6);
 
@@ -40,8 +59,8 @@ inline bool parse(const char *args, Scene &s) {
     if (!cJSON_IsString(op)||!cJSON_IsNumber(v)||v->valuedouble!=v->valueint||
         v->valueint < -9999 || v->valueint>99999) return false;
     unsigned k=0;
-    while (k<=Reset && strcmp(op->valuestring,ops[k])) ++k;
-    if (k>Reset) return false;
+    while (k<=WatchStatus && strcmp(op->valuestring,ops[k])) ++k;
+    if (k>WatchStatus) return false;
     s={};
     s.kind=Kind(k);
     s.value=v->valueint;

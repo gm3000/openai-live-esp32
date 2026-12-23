@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "vision.hpp"
 #include "Stage.hpp"
+#include "DynamicUI.hpp"
 #include "VisionWindow.hpp"
 #include "AudioPriority.hpp"
 #include "AudioTrial.hpp"
@@ -271,6 +272,10 @@ struct Pipeline {
                 reason=5;
                 return false;
             }
+            if (!memcmp(p,"V150",4) || !memcmp(p,"E150",4)) {
+                dynamic_ui::bus.accept(p,ms());
+                continue;
+            }
             if (!memcmp(p,"B770",4) && !received && !trial.consumed) {
                 trial.arm(uint32_t(ms()), (epoch&3)==Chat && live && !face::gestures_enabled);
                 continue;
@@ -366,6 +371,11 @@ struct Stream {
                 uint32_t steps=0;
                 while (!cancelled()) {
                     if (!pipe.drain(e)) break;
+                    if (dynamic_ui::bus.take(e.plain,ms())) {
+                        e.deadline=ms()+VisionWindow::deadline;
+                        if (sc_seal(e.channel,lan::Event,e.plain,lan::Frame,e.wire)!=lan::Max ||
+                            !e.transfer(true,lan::Max)) break;
+                    }
                     const auto ticket=photo::request();
                     const auto current=pipe.trial.phase(uint32_t(ms()),!face::gestures_enabled && !ticket && !view.state);
                     if (current!=phase) {
@@ -437,6 +447,19 @@ bool cancel_metrics() {
     return !connected || enabled() || (busy && !live) || photo::request();
 }
 
+bool idle_ui() {
+    if (cancel_metrics()) return false;
+    Exchange e{cancel_metrics};
+    if (!dynamic_ui::bus.take(e.plain,ms())) return false;
+    e.deadline=ms()+800;
+    if (e.authenticate(lan::Metrics) &&
+        sc_seal(e.channel,lan::Event,e.plain,lan::Frame,e.wire)==lan::Max &&
+        e.transfer(true,lan::Max) && e.transfer(false,lan::Max) &&
+        sc_open_packet(e.channel,e.wire,lan::Max,e.plain)==lan::Event)
+        dynamic_ui::bus.accept(e.plain,ms());
+    return true;
+}
+
 void idle_metrics() {
     static int64_t next;
     static bool was_live;
@@ -480,7 +503,7 @@ void worker(void *) {
             }
             gaze=0;
             ESP_LOGI(tag,"closed stack_free=%u",unsigned(uxTaskGetStackHighWaterMark(nullptr)));
-        } else idle_metrics();
+        } else if (!idle_ui()) idle_metrics();
         vTaskDelay(pdMS_TO_TICKS(40));
     }
 }

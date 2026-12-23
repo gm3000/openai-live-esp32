@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小苹果 · 应用预览</title>
+<style>
+@font-face{font-family:Happy;src:url('/fonts/happy.ttf') format('truetype');font-display:swap}
+@font-face{font-family:Digits;src:url('/fonts/digits.ttf') format('truetype');font-display:swap}
+
+*{box-sizing:border-box}body{margin:0;background:#eef2ed;color:#19362f;font:16px system-ui,sans-serif}
+main{max-width:840px;margin:auto;padding:6vh 16px}a{color:#146954;text-decoration:none}
+h1{letter-spacing:-1px;margin:28px 0 8px}p{line-height:1.65;color:#50695e}
+section{display:flex;flex-wrap:wrap;align-items:center;gap:24px;margin-top:32px}
+article{flex:1;min-width:245px}small{font-size:12px;letter-spacing:2px;color:#648578}
+#screen{width:min(100%,320px);aspect-ratio:4/3;background:#090d16;border-radius:23px;color:#fff2dc;display:grid;place-items:center;align-content:center;gap:15px;box-shadow:0 18px 34px #112c221c;padding:12px;text-align:center}
+#screen b{color:#65ebc0}strong{font-size:24px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;max-width:100%}
+button{cursor:pointer;min-height:42px;border:none;border-radius:12px;background:#fff;color:#234739;font:inherit;padding:8px 13px;margin:3px}button:hover{background:#cbeade}#actions button{background:#233749;color:white}#actions button:first-child{background:#00745d}
+progress{accent-color:#65ebc0;width:78%}#details{font-size:13px;font-variant-numeric:tabular-nums}
+#screen{font:23px/1.1 Happy,system-ui;gap:14px;grid-template-columns:minmax(0,1fr)}
+#screen b,#screen strong{font-weight:400}
+#screen strong{font-size:27px;line-height:1.16}
+#screen strong.clock{font:44px/1 Digits,Happy,system-ui;white-space:nowrap}
+#actions{display:flex;gap:6px;width:100%;justify-content:center}
+#actions button{border-radius:17px;min-width:0;width:96px;min-height:39px;margin:0;padding:4px 0;font-size:clamp(19px,6vw,23px)}
+#screen progress{height:7px;width:96%}
+</style>
+<main><a href="/">← 机器人控制台</a><h1>应用预览</h1>
+<p>使用独立的模拟终端，清单只显示示例。预览不打开麦克风，也不会控制机器人。</p>
+<section><div id="screen"><b></b><strong></strong><progress max="100" hidden></progress><div id="actions"></div></div>
+<article><small>320 × 240　/　布局示意</small><h2>选择应用</h2><div id="launch"></div><p id="details"></p></article></section></main>
+<script>
+const $=s=>document.querySelector(s)
+const page=Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('')
+let seq=0,state,at
+function button(parent,label,op){
+ const el=document.createElement('button')
+ el.textContent=label;el.onclick=()=>send(op);$(parent).append(el)
+}
+function tick(){
+ if(!state)return
+ const age=performance.now()-at
+ if(!state.mode){
+   if(state.title&&age>=state.ttl)show({})
+   return
+ }
+ const ms=state.mode==='up'?state.ms+age:state.mode==='down'?state.ms-age:state.ms
+ if(ms<=0&&state.mode==='down'){
+   if(ms<=-5000)show({})
+   else { $('strong').classList.remove('clock');$('strong').textContent='时间到';$('#actions').replaceChildren() }
+   return
+ }
+ const s=state.mode==='up'?Math.floor(ms/1000):Math.ceil(ms/1000)
+ $('strong').textContent=[s/3600,s/60%60,s%60].map(x=>String(Math.floor(x)).padStart(2,'0')).join(':')+'.'+(state.mode==='up'?Math.floor(ms/100)%10:0)
+}
+function show(v){
+ state=v;at=performance.now()
+ $('b').textContent=v.title||'小苹果'
+ $('strong').classList.toggle('clock',!!v.mode)
+ $('strong').textContent=v.title?v.body:'就绪'
+ $('progress').hidden=!(v.progress>=0);$('progress').value=v.progress||0
+ $('#actions').replaceChildren()
+ ;(v.buttons||[]).forEach((label,value)=>button('#actions',label,{op:'tap',value,rev:v.rev}))
+ if(!v.title)button('#actions','应用',{op:'menu'})
+ tick()
+}
+async function send(req){
+ const id=++seq,start=performance.now()
+ try{
+ const r=await fetch('/ui',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...req,id,v:1,caps:7,page})})
+ const v=await r.json()
+ if(id!==seq)return
+ show(v)
+ if(v.apps){
+   $('#launch').replaceChildren()
+   for(const [op,label] of Object.entries(v.apps))button('#launch',label,{op})
+ }
+ $('#details').textContent=(v.result.startsWith('error')?'请先结束当前操作':'已更新')+' · 第 '+v.rev+' 版 · '+Math.round(performance.now()-start)+' ms'
+ }catch{$('#details').textContent='连接中断，请刷新重试'}
+}
+setInterval(tick,100);send({op:'menu'})
+</script></html>

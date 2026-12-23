@@ -7,3 +7,4 @@ set_source_files_properties("${generated}" PROPERTIES
     COMPILE_OPTIONS "-Wno-parentheses;-Wno-unused-function")
 set_property(SOURCE "${alpha_src}/voice.cpp" "${alpha_src}/vision.cpp" APPEND PROPERTY COMPILE_DEFINITIONS STACKCHAN_MOON13=1)
 set_property(SOURCE "${alpha_src}/voice.cpp" "${alpha_src}/vision.cpp" APPEND PROPERTY COMPILE_OPTIONS "-include" "${probe}/api.hpp")
+include("${probe}/../app_fonts.cmake")

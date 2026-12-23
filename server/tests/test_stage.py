@@ -10,11 +10,12 @@ import broker
 import stage
 
 
-def test_stage_offer(monkeypatch,tmp_path):
+@pytest.mark.parametrize("profile", [stage.PROFILE, stage.WATCH, stage.DYNAMIC])
+def test_stage_offer(monkeypatch,tmp_path,profile):
     monkeypatch.setattr(behaviors,"FILE",tmp_path/"tuning.json")
     monkeypatch.setattr(broker, 'read_profile', lambda: dict(name='名'*12, household='家'*50))
     session = broker.alpha_agent_session(behavior=True)
-    session['instructions'] = stage.PROFILE
+    session['instructions'] = profile
     tools = session['delegation']['responses']['tools']
     search = tools.pop()
     stage.declare(tools)
@@ -28,6 +29,9 @@ def test_stage_offer(monkeypatch,tmp_path):
     assert all(len(x['instructions'].encode())<=4096 for x in (config,response))
     assert 'stage story' in config['instructions']
     names = {t.get('name'):t for t in response['tools']}
+    ops = names['stage']['parameters']['properties']['op']['enum']
+    assert ('watch_start' in ops) == (profile != stage.PROFILE)
+    assert 'watch_start' not in stage.OPS
     assert 'narration' in names['stage']['description']
     assert {'host_home','countdown','set_expression','get_current_view','set_volume','set_tracking'}<=names.keys()
     assert 'QUIET_FACE' in response['instructions']
