@@ -55,6 +55,8 @@ replace(Path(codec).with_suffix('.h'), '    virtual void SetOutputVolume(int vol
         return output_enabled_ && level >= 0 && level <= 100 &&
                esp_codec_dev_set_out_vol(output_dev_, level) == ESP_CODEC_DEV_OK;
     }''')
+import runpy
+runpy.run_path(str(Path(__file__).with_name('probe_codec.py')))['patch'](Path.cwd())
 replace(codec, '#define TAG "CoreS3AudioCodec"', '''#define TAG "CoreS3AudioCodec"
 #include "esp_attr.h"
 // One writer (I2S TX ISR). No locks, allocation, logging or PSRAM from the ISR.
@@ -93,7 +95,7 @@ with open('sdkconfig.defaults.local','a') as f:
 with Path('CMakeLists.txt').open('a') as project:
     project.write('''
 idf_component_get_property(alpha_live_lib live COMPONENT_LIB)
-target_compile_definitions(${alpha_live_lib} PUBLIC LIVE_MAX_FUNCTION_TOOLS=10)
+target_compile_definitions(${alpha_live_lib} PUBLIC LIVE_MAX_FUNCTION_TOOLS=11)
 ''')
 p = Path('main/CMakeLists.txt')
 p.write_text(p.read_text().split('target_link_options(${COMPONENT_LIB} INTERFACE\n    -Wl,-u,live_esp32_init')[0]+'''
@@ -146,8 +148,10 @@ import sys
 sys.path.insert(0,str(schema.parent))
 import behaviors
 behaviors.declare(device)
+import stage
+stage.declare(device)
 tools = json.dumps(device, separators=(',', ':'))
-if len(device)+1 != 10 or len(json.dumps([extra['photo'], *device], separators=(',', ':'))) > 4096:
+if len(device)+1 != 11 or len(json.dumps([extra['photo'], *device], separators=(',', ':'))) > 4096:
     raise RuntimeError('SDK client tools exceed wire budget')
 Path('main/alpha_face.hpp').write_text('constexpr char face_tools[] = R"tools(' + tools + ')tools";\n')
 

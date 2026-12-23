@@ -215,16 +215,24 @@ struct Override {
     gesture = Gesture((value >> 4) & 15);
   }
   bool valid(unsigned now) const { return now - start < duration + fade; }
+#ifdef STACKCHAN_MOON13
+  Mood phase(unsigned now) const { return sc_second(now-start,duration) ? next : mood; }
+#else
   Mood phase(unsigned now) const { return now - start < duration / 2 ? mood : next; }
+#endif
   Gaze direction(unsigned now) const {
     if (now - start >= duration) return Gaze::Auto;
     return now - start < duration / 2 ? gaze : next_gaze;
   }
   unsigned strength(unsigned now) const {
     const unsigned elapsed = now - start;
+#ifdef STACKCHAN_MOON13
+    return valid(now) ? sc_strength(elapsed,duration,fade,intensity) : 0;
+#else
     if (elapsed < duration) return intensity;
     if (!valid(now) || !fade) return 0;
     return std::min(30u, intensity / 2) * (duration + fade - elapsed) / fade;
+#endif
   }
 };
 

@@ -5,7 +5,7 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eff2ef;color:#172d28;font:15px/1.6 -apple-system,"PingFang SC",sans-serif}
 main{max-width:960px;margin:auto;padding:5vh 4vw}a,output{color:#17644d}h1{margin:14px 0 2px}p{margin:0 0 20px;color:#46645a}
-.wrap{display:grid;grid-template-columns:1.1fr 1fr;gap:20px}
+.wrap{display:grid;grid-template-columns:0.92fr 1.08fr;gap:20px}
 section,fieldset{min-width:0;margin:0;padding:22px;border:1px solid #dce4df;border-radius:18px;background:white}
 button,select{font:inherit;border:none;color:inherit;background:#e3ebe6;border-radius:10px;padding:10px 16px;cursor:pointer}
 select{display:block;width:100%;margin:6px 0 20px}label{display:block;font-weight:600}output{float:right;font-variant-numeric:tabular-nums}
@@ -18,7 +18,13 @@ button:disabled{opacity:.5;cursor:default}#save,#play{background:#14634e;color:w
 #head:after{content:"";position:absolute;left:52px;top:56px;width:18px;height:9px;border-radius:0 0 18px 18px;border:3px solid #fff6e4;border-top:0}
 #track{height:5px;background:#e3ebe6;margin:20px 0;border-radius:4px}#bar{height:100%;width:0;background:#209571}
 #time{float:right;line-height:42px}small{display:block;margin-top:16px;color:#46645a}
-@media(max-width:680px){.wrap{grid-template-columns:1fr}.stage{height:180px}section,fieldset{padding:16px}main{padding-top:20px}}
+.beat{display:grid;grid-template-columns:16px repeat(3,minmax(0,1fr)) 40px 40px;align-items:center;gap:5px;margin:7px 0;font-size:13px}
+.beat input,.beat button,#combine select,#add{font:inherit;min-width:0;margin:0;padding:7px 3px;border:none;border-radius:6px}
+.beat input{background:#f1f5f3;text-align:center}
+#combine{display:flex;gap:6px;margin:12px 0 20px;font-size:13px}#add{flex:none;padding:7px 8px}
+#source{margin:0 0 9px;color:#17644d}#which{margin-bottom:6px}
+@media(min-width:821px){section{position:sticky;top:16px;align-self:start}}
+@media(max-width:820px){.wrap{grid-template-columns:1fr}.stage{height:180px}section,fieldset{padding:16px}main{padding-top:20px}}
 </style>
 <main>
 <a href="/">← 返回机器人控制台</a>
@@ -29,12 +35,17 @@ button:disabled{opacity:.5;cursor:default}#save,#play{background:#14634e;color:w
 <div class="stage"><div id="head"></div></div>
 <div id="track"><div id="bar"></div></div>
 <span id="time"></span><button disabled id="play">▶ 模拟播放</button>
-<small>以正面居中、满强度预览。实际幅度取决于模型选择和头部余量，显示时长不含舵机停稳时间。</small>
+<small>以正面居中、满强度、标准节奏预览。实际幅度取决于模型选择和头部余量，显示时长不含舵机停稳时间。</small>
 </section>
 <fieldset id="fields" disabled>
 <label>动作模板<select id="which"></select></label>
-<label>幅度上限<output id="amp"></output><input id="gain" type="range" min="60" max="100"></label>
+<small id="source"></small><label>幅度上限<output id="amp"></output><input id="gain" type="range" min="60" max="100"></label>
 <label>每段额外放慢<output id="slow"></output><input id="delay" type="range" min="0" max="200" step="10"></label>
+<strong>关键帧 · 最多 4 帧</strong>
+<small>相对起点，水平 −36 至 36，正值向机器人左侧。俯仰 −16 至 26，正值向上。停留 0–400 ms。每格约 0.31°，结尾自动回位。可从下方选取其他动作的一帧组合。</small>
+<div class="beat"><b>#</b><span>水平</span><span>俯仰</span><span>停留 ms</span></div>
+<div id="rows"></div>
+<div id="combine"><select id="from" aria-label="来源动作"></select><select id="pick" aria-label="来源帧"></select><button id="add">＋ 追加</button></div>
 <div class="actions"><button id="reset">重置此项</button><button id="save" disabled>保存更改</button></div>
 <p role="status" id="msg">载入中…</p>
 </fieldset>
@@ -43,41 +54,96 @@ button:disabled{opacity:.5;cursor:default}#save,#play{background:#14634e;color:w
 </main>
 <script>
 const $=id=>document.getElementById(id);
-let before,settings,scores,frame;
+let before,settings,scores,frame,imported,busy=false;
 const current=()=>$('which').value;
-function segments(){
- const [gain,delay]=settings[current()];
- return [...scores[current()][2],[0,0,0]].map(([x,y,hold])=>
-   ({x:x*gain/320,y:y*gain/320,hold,ms:400+delay}));
+const points=k=>settings[k].length>2?settings[k].slice(2):scores[k][2];
+const round=x=>Math.sign(x)*Math.round(Math.abs(x));
+function segments(k,limit=false){
+ const [gain,delay]=settings[k];
+ let x=0,y=0;
+ return [...points(k),[0,0,0]].map(([a,b,hold])=>{
+   const nx=limit?a:round(a*gain/100),ny=limit?b:round(b*gain/100);
+   const d=Math.max(Math.abs(nx-x),Math.abs(ny-y));
+   const ms=Math.max(400,Math.ceil((d+(limit&&d?1:0))*175/12))+delay;
+   x=nx;y=ny;return {x:x/3.2,y:y/3.2,hold,ms};
+ });
 }
+const total=path=>path.reduce((sum,p)=>sum+p.ms+p.hold,0);
 function pose(x,y){
  $('head').style.transform='rotateY('+x+'deg) rotateX('+y+'deg)';
 }
+function invalid(k){
+ const v=points(k);
+ return v.some(([x,y,h])=>![x,y,h].every(Number.isInteger)||x < -36||x>36||y < -16||y>26||h<0||h>400||(!x&&!y))
+  ?'请填写范围内的整数，两个方向不能同时为零'
+  :total(segments(k,true))>3500?'满幅轨迹超过 3.5 秒，请缩短停留或减少关键帧':'';
+}
 function refresh(){
  cancelAnimationFrame(frame);pose(0,0);$('bar').style.width='0';
- const name=current(),[gain,delay]=settings[name];
+ const k=current(),[gain,delay]=settings[k],dirty=JSON.stringify(before)!==JSON.stringify(settings);
  $('gain').value=gain;$('delay').value=delay;
  $('amp').value=gain+'%';$('slow').value=delay+' ms';
- $('save').disabled=JSON.stringify(before)===JSON.stringify(settings);
- $('time').textContent=(segments().reduce((sum,p)=>sum+p.ms+p.hold,0)/1000).toFixed(2)+' 秒';
- $('sample').textContent='请用表情工具做一次 '+name+' 动作';
- $('msg').textContent=$('save').disabled?'':'有未保存的调整';
+ const bad=Object.keys(settings).find(key=>invalid(key));
+ $('save').disabled=busy||!!bad||!dirty;
+ $('play').disabled=busy||!!invalid(k);
+ $('add').disabled=points(k).length>=4;
+ $('source').textContent=(imported.includes(k)?'社区改编 · Stackchan_dance':'项目编排')+'  /  '+k;
+ $('time').textContent=invalid(k)?'待调整':(total(segments(k))/1000).toFixed(2)+' 秒';
+ $('sample').textContent='请用表情工具做一次 '+k+' 动作';
+ $('msg').textContent=bad?scores[bad][0]+' · '+invalid(bad):dirty?'有未保存的调整':'';
 }
-$('which').onchange=refresh;
-$('gain').oninput=$('delay').oninput=()=>{
- settings[current()]=[Number($('gain').value),Number($('delay').value)];refresh();
+function setFrames(v){
+ const k=current();
+ settings[k]=[...settings[k].slice(0,2),...v.map(p=>[...p])];
+}
+function render(){
+ const k=current(),rows=$('rows');
+ const pick=$('pick').selectedIndex;$('from').onchange();if(pick>=0&&pick<$('pick').length)$('pick').selectedIndex=pick;
+ rows.replaceChildren();
+ points(k).forEach((p,i)=>{
+  const row=document.createElement('div');row.className='beat';
+  const index=document.createElement('b');index.textContent=i+1;row.append(index);
+  p.forEach((value,j)=>{
+   const el=document.createElement('input');
+   el.type='number';el.min=[-36,-16,0][j];el.max=[36,26,400][j];el.value=value;
+   el.setAttribute('aria-label','第'+(i+1)+'帧'+['水平','俯仰','停留毫秒'][j]);
+   el.oninput=()=>{
+    setFrames(points(k));settings[k][i+2][j]=el.valueAsNumber;
+    if($('from').value===k){const n=$('pick').selectedIndex;$('from').onchange();$('pick').selectedIndex=n}
+    refresh();
+   };
+   row.append(el);
+  });
+  for(const [label,disabled,apply] of [
+    ['上移',!i,v=>v.splice(i-1,0,...v.splice(i,1))],
+    ['删除',points(k).length===1,v=>v.splice(i,1)]]){
+   const btn=document.createElement('button');btn.textContent=label;btn.disabled=disabled;
+   btn.onclick=()=>{const v=points(k).slice();apply(v);setFrames(v);render()};row.append(btn);
+  }
+  rows.append(row);
+ });
+ refresh();
+}
+$('which').onchange=render;
+$('add').onclick=()=>{const v=points(current());setFrames([...v,points($('from').value)[$('pick').selectedIndex]]);render()};
+$('from').onchange=()=>{
+ $('pick').replaceChildren();
+ points($('from').value).forEach(([x,y],i)=>$('pick').add(new Option('第 '+(i+1)+' 帧 · '+x+' / '+y,i)));
 };
-$('reset').onclick=()=>{settings[current()]=[100,scores[current()][1]];refresh()};
+$('gain').oninput=$('delay').oninput=()=>{
+ const v=settings[current()];v[0]=Number($('gain').value);v[1]=Number($('delay').value);refresh();
+};
+$('reset').onclick=()=>{settings[current()]=[100,scores[current()][1]];render()};
 $('play').onclick=()=>{
  refresh();
- const points=segments(),start=performance.now(),total=points.reduce((s,p)=>s+p.ms+p.hold,0);
+ const path=segments(current()),start=performance.now(),length=total(path);
  function tick(now){
   let t=Math.max(0,now-start),x=0,y=0;
-  $('bar').style.width=Math.min(100,100*t/total)+'%';
-  for(const p of points){
+  $('bar').style.width=Math.min(100,100*t/length)+'%';
+  for(const p of path){
    if(t<p.ms+p.hold){
-    const a=Math.min(1,t/p.ms),b=a*a*(3-2*a);
-    pose(x+(p.x-x)*b,y+(p.y-y)*b);frame=requestAnimationFrame(tick);return;
+    const a=Math.min(1,t/p.ms),u=a*a*(3-2*a),bend=.4*u*(1-u);
+    pose(x+(p.x-x)*(u-bend),y+(p.y-y)*(u+bend));frame=requestAnimationFrame(tick);return;
    }
    t-=p.ms+p.hold;x=p.x;y=p.y;
   }
@@ -86,19 +152,21 @@ $('play').onclick=()=>{
  frame=requestAnimationFrame(tick);
 };
 async function load(write){
- $('fields').disabled=true;
+ busy=true;$('fields').disabled=true;$('play').disabled=true;
  try{
   const opt=write?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({before,settings})}:{};
   const response=await fetch('/behaviors',{...opt,signal:AbortSignal.timeout(5000)});
   if(response.status===409){$('msg').textContent='其他页面已修改，请刷新后再试。';return}
   if(!response.ok)throw Error();
   const data=await response.json();
-  scores=data.scores;before=data.settings;settings=JSON.parse(JSON.stringify(before));
-  if(!write)for(const [key,[name]] of Object.entries(scores))$('which').add(new Option(name,key));
-  $('play').disabled=false;refresh();
+  scores=data.scores;imported=data.imported;before=data.settings;settings=JSON.parse(JSON.stringify(before));
+  if(!write)for(const [key,[name]] of Object.entries(scores)){
+   $('which').add(new Option(name,key));$('from').add(new Option(name,key));
+  }
+  busy=false;render();
   if(write)$('msg').textContent='已保存，下次接通生效。';
  }catch{$('msg').textContent=write?'保存未确认，请刷新核对。':'加载失败，请刷新重试。'}
- finally{$('fields').disabled=!settings}
+ finally{busy=false;$('fields').disabled=!settings;if(settings)$('play').disabled=!!invalid(current())}
 }
 $('save').onclick=()=>load(true);
 load(false);

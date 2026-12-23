@@ -31,6 +31,7 @@ struct ToolReceipts {
             else if (strstr(detail,"queued")) state = Queued;
             else if (!strstr(detail,"sequence completed")) state = Accepted;
         }
+        if (ok && !strcmp(name,"stage")) state = strstr(detail,"Queued") ? Queued : Accepted;
         if (ok && !strcmp(name,"set_view") && strstr(detail,"VIEW requested")) state = Requested;
         std::lock_guard<std::mutex> guard(lock);
         entries[next++ % Count] = {tool_tag(id),state,us};

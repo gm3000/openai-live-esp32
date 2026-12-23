@@ -1,0 +1,52 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#65ebc0;--bg:#090d16;font:16px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#fff7eb}
+body,h1,h2,p{margin:0}
+body{background:var(--bg);overscroll-behavior:none}
+[hidden],#stop,.talk #wave,#slash{display:none!important}
+.talk #stop,#mute[aria-pressed=true] #slash{display:block!important}
+main{position:relative;isolation:isolate;display:flex;flex-direction:column;align-items:center;height:100vh;height:100dvh;padding:max(14px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));background:radial-gradient(ellipse at 50% 43%,#121c2b,transparent 66%);overflow:hidden}
+header,#buttons,#status,button{display:flex;align-items:center;justify-content:center}
+header{width:100%;justify-content:space-between}
+#status{font-size:15px;color:#c6d6e1;gap:11px;margin-left:9px;font-weight:500}
+i{border-radius:50%;background:#91a3b4;width:9px;height:9px;box-shadow:0 0 0 5px #92a5ba1a}
+.live i{background:var(--mint);animation:pulse 3s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 7px #65ebc02e}}
+#stage{flex:1;display:grid;place-items:center;width:100%;min-height:0;position:relative}
+canvas{position:absolute;width:100%;height:100%;object-fit:contain;max-width:800px}
+button,input{font:inherit;appearance:none;-webkit-appearance:none;border:none;border-radius:40px;height:58px;text-align:center}
+button{color:#07251d;background:var(--mint);cursor:pointer;gap:10px;padding:0 32px;font-weight:600;font-size:17px;touch-action:manipulation;transition:transform .15s}
+button:active{transform:scale(.94)}
+button:disabled{opacity:.55;cursor:default}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.round,dialog button:not(:last-child){background:#ffffff0d;border:1px solid #ffffff12;color:#c8d6e4}
+.round{width:52px;height:52px;padding:0}
+#settings{width:44px;height:44px}
+.talk #call,#mute[aria-pressed=true]{background:#ff787e;color:#280d1a}
+#cc[aria-pressed=false]{opacity:.5}
+#bottom{width:100%}
+#buttons{gap:clamp(12px,4vw,32px)}
+#caption{width:min(100%,600px);height:3.1em;font-size:clamp(17px,3vw,23px);line-height:1.5;text-align:center;overflow:hidden;color:#ffe0a4;margin:0 auto 3vh;overflow-wrap:anywhere}
+form,dialog{width:min(100%,360px);text-align:center}
+form{padding:0 0 8px}
+h1,h2{font-size:23px;margin-bottom:10px}
+label,p{font-size:15px;color:#acbbcd;line-height:1.6}
+input{width:100%;color:white;background:#18212f;letter-spacing:7px;font-size:24px;margin:20px 0 12px;outline-color:var(--mint)}
+form button,dialog button{width:100%;height:52px}
+#error{margin-top:8px;color:#ff9295}
+dialog{padding:24px;background:#151f2c;border:1px solid #ffffff18;border-radius:28px}
+dialog::backdrop{background:#030711bb}
+dialog p{margin:10px auto}
+dialog button{margin-top:12px;font-size:15px}
+#card{text-align:center;position:relative;width:100%;overflow-wrap:anywhere}
+#card b{display:block;font-size:clamp(18px,5vmin,32px);color:var(--mint);margin-bottom:12px}
+#card strong{font-size:clamp(24px,8vmin,60px);font-variant-numeric:tabular-nums}
+#card.large strong{font-size:clamp(48px,21vmin,130px)}
+progress{display:block;margin:22px auto;width:80%;max-width:480px;accent-color:var(--mint)}
+@media(max-height:520px){main{padding-block:6px max(8px,env(safe-area-inset-bottom))}header{position:absolute;top:10px;width:84%;z-index:2}#stage{padding-top:28px}canvas{height:92%}#caption{margin-bottom:4px;height:1.6em}button,.round{height:44px}#pair:not([hidden]){position:absolute;top:50%;transform:translateY(-50%);max-height:94%;overflow:auto;background:var(--bg);padding:14px;border-radius:25px}#card strong{font-size:6vmin}#card.large strong{font-size:16vmin}}
+#route-badge{color:#a1b7c9;font-size:12px;padding:3px 8px;background:#b9d9ff0d;border-radius:10px;white-space:nowrap}
+.network{display:flex;align-items:center;justify-content:space-between;margin-top:15px}
+#route{font:inherit;background:#233448;color:var(--mint);border:1px solid #ffffff1f;border-radius:12px;padding:10px}
+#route-detail{color:#85e1ca;font-size:14px;text-align:left;margin-bottom:16px}
+@media(max-height:520px){dialog{max-height:90dvh;overflow:auto}}
+
+#quality{color:#c8d6e4;font-size:14px;line-height:1.6;text-align:left;font-variant-numeric:tabular-nums}

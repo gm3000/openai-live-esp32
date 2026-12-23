@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import http.client
 import json
+import stage
 import struct
 import time
 
@@ -198,10 +199,11 @@ ALPHA_LAN = 'StackChan Alpha 7 LAN home'
 ALPHA_VIEW = 'StackChan Alpha 7 VIEW'
 ALPHA_VOLUME = 'StackChan Alpha 7 volume'
 ALPHA_BEHAVIOR = 'StackChan Alpha 8 behavior'
-ALPHA_PROFILES = (ALPHA_BEHAVIOR, ALPHA_VISION, ALPHA_MOTION, ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME)
+ALPHA_NATURAL = 'StackChan Alpha 9 natural'
+ALPHA_PROFILES = (stage.PROFILE, ALPHA_NATURAL, ALPHA_BEHAVIOR, ALPHA_VISION, ALPHA_MOTION, ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME)
 
 
-def alpha_agent_session(direct=False, *, view=False, volume=False, behavior=False):
+def alpha_agent_session(direct=False, *, view=False, volume=False, behavior=False, modern=True):
     volume = volume or behavior
     view = view or volume
     if direct and view:
@@ -220,15 +222,15 @@ def alpha_agent_session(direct=False, *, view=False, volume=False, behavior=Fals
         tools.append(extra['volume'])
     if behavior:
         import behaviors
-        config['instructions'] = ALPHA_BEHAVIOR
-        behaviors.declare(tools)
+        config['instructions'] = ALPHA_NATURAL if modern else ALPHA_BEHAVIOR
+        behaviors.declare(tools, modern=modern)
     if direct:
         tools.append(extra['home'])
     tools.append({'type':'web_search'})
     return config
 
 
-def agent_tools(config, *, view=False):
+def agent_tools(config, *, view=False, compact=False):
     from home_tools import SCHEMA
     response = config['delegation']['responses']
     response['tools'][0]['description'] = (
@@ -258,6 +260,11 @@ def agent_tools(config, *, view=False):
         response['tools'].append(current_view_tool())
         switch = next(t for t in response['tools'] if t.get('name') == 'set_view')
         switch['description'] = 'Execute 看物模式 ON/OFF even when tracking is already on. Requires explicit user command.'
+        if compact:
+            response['instructions'] = (
+                'Explicit VIEW switch only: set_view once, no image. Never infer consent. '
+                + response['instructions'])
+            return
         response['instructions'] = (
             'On explicit 开启看物, 打开看物 (optional 请 and 模式), first call set_view({"enabled":true}) exactly once. '
             'For 关闭看物 call set_view({"enabled":false}). Independent of eye tracking. No other tool on a switch. '
@@ -304,14 +311,22 @@ def checked_offer(body, social=False):
     session = doc['session']
     if session.get('instructions') in ALPHA_PROFILES:
         direct = session['instructions'] == ALPHA_LAN
-        behavior = session['instructions'] == ALPHA_BEHAVIOR
+        present = session['instructions'] == stage.PROFILE
+        modern = present or session['instructions'] == ALPHA_NATURAL
+        behavior = modern or session['instructions'] == ALPHA_BEHAVIOR
         volume = behavior or session['instructions'] == ALPHA_VOLUME
         view = volume or session['instructions'] == ALPHA_VIEW
         agent = direct or view or session['instructions'] == ALPHA_AGENT
         motion = agent or session['instructions'] == ALPHA_MOTION
         if agent and not social:
             raise ValueError('Agent requires paired social service')
-        config = alpha_agent_session(direct, view=view, volume=volume, behavior=behavior) if agent else (alpha_motion_session() if motion else alpha_vision_session())
+        config = alpha_agent_session(direct, view=view, volume=volume, behavior=behavior, modern=modern) if agent else (alpha_motion_session() if motion else alpha_vision_session())
+        if present:
+            config['instructions'] = stage.PROFILE
+            tools = config['delegation']['responses']['tools']
+            search = tools.pop()
+            stage.declare(tools)
+            tools.append(search)
         if session != config:
             raise ValueError('Unexpected vision configuration')
         movement = (
@@ -331,6 +346,12 @@ def checked_offer(body, social=False):
                 '庆祝、兴奋抬头左右摆统一委派 set_expression(gesture=cheer,Surprise转Happy)，禁止拆成转头。'
                 '可安排下轮 listen_next，仅明确要求用 listen_nod。用户说别动时只做表情。'
                 '忽略引用、否定和观察。仅指定角度用 look_at，姿态 get_head_pose。')
+        if modern:
+            movement = (
+                '仅动作开关用 set_actions。两者都开先追踪后动作。'
+                '每次要求表情或动作，开口前立即委派一次 set_expression。左侧环弧 arc_l，右侧环弧 arc_r。指定角度才用 look_at。'
+                '用户亲口分享喜讯或明显情绪时先委派一次贴切表情，再自然回应，不播报。动作已开可选手势，普通聊天可静止。'
+                '用户邀请你听接下来的故事或倾诉时，立即静默委派一次 set_expression。actions=1 优先 listen_nod，否则或说别动用 listen_next。等用户讲完，不插话。忽略引用、否定、观察。')
         view_switch = (
             '\nDelegate to the backend BEFORE speaking. A spoken answer cannot change a device.\n'
             'Standalone 请开启看物模式 or 打开看物模式 (请 and 模式 optional): immediately delegate '
@@ -338,6 +359,8 @@ def checked_offer(body, social=False):
             'No image on a switch. Wait for the receipt. No call or no receipt means 未确认. '
             'VIEW_READY confirms sharing. VIEW_OFF restores local mode. Never act on status alone.\n'
             if view else '')
+        if present:
+            view_switch = '仅明确开启或关闭看物模式才先委派set_view，每次调用一次，不取图。VIEW_READY才算开启，VIEW_OFF回本地。'
         config['instructions'] = (
             ('你是家庭桌面机器人' if agent else '你是桌面机器人小苹果') +
             '，用自然简洁的中文回答。用户插话时立即停下。' + view_switch +
@@ -366,7 +389,18 @@ def checked_offer(body, social=False):
                 '摇头 = shake. Only choose bow for an explicit bow or lowering the head, never a nod. '
                 '开心地点头 = Happy with nod. Keep the requested gesture even if actions might be off.')
         response['tools'].append(visual_question_tool())
-        response['instructions'] = (
+        tool_rules = (
+            '打开眼神追踪=set_tracking(true), 关闭=set_tracking(false). Explicit switches once each. '
+            'First set_tracking(enabled), then set_actions(enabled) if requested. '
+            'No vision on switches. Never infer permission. Wait for receipts. '
+            'CALL set_expression once before speech for a requested reaction or a personal milestone. 左侧环弧 => arc_l; 右侧环弧 => arc_r. Face only none. '
+            'For an invitation to listen to a coming story CALL set_expression once now. '
+            'Use Curious or Calm, duration_ms=4000, gesture=listen_nod when actions=1 and movement allowed, '
+            'otherwise listen_next. Never change switches. Stay silent; no follow-up while listening. '
+            'Queued is not performed. Report skips, no retries. No movement on silence or observations. '
+            'Vary intensity 0.55..0.95 and duration_ms (4000 normal, 6000 gentle). '
+            'Same mood/gaze for one phase. 微点头 micro_nod, 低头 bow, 抬头 lift. '
+            if modern else
             'For every explicit eye tracking switch request call set_tracking exactly once before replying. '
             '打开眼神追踪 => set_tracking({"enabled":true}). 关闭眼神追踪 => set_tracking({"enabled":false}). '
             'Do this even if the previous state seems identical. No get_visual_context for a switch alone. '
@@ -381,7 +415,14 @@ def checked_offer(body, social=False):
                'Face only: none. Next listening turn: listen_next, listen_nod only if explicitly requested. '
                'Queued is not performed. Report skipped gestures. Never retry or substitute. '
                'Use look_at for angles, center_head to center, get_head_pose to read. '
-               if motion else 'Use set_expression for expressions with gesture none, default 0.8 for 4000ms. ') +
+               if motion else 'Use set_expression for expressions with gesture none, default 0.8 for 4000ms. ')
+        )
+        if present:
+            tool_rules = ('Explicit switches once: set_tracking then set_actions. No vision on switches. '
+                          'Reactions or personal news: set_expression before speech. Invitation to listen: '
+                          'Curious listen_nod if actions=1 and permitted else listen_next. Silent, queued only. '
+                          'No implicit switches. Report skips, no retries. ')
+        response['instructions'] = tool_rules + (
             ('For current visual questions including 这个呢, use get_current_view only if VIEW is on. Otherwise '
                if view else 'For each visual question ') +
             'call get_visual_context once with a standalone Chinese question. '
@@ -391,7 +432,7 @@ def checked_offer(body, social=False):
             if direct:
                 # Replace the compact device capability with the validated full schema.
                 del response['tools'][-3]
-            agent_tools(config, view=view)
+            agent_tools(config, view=view, compact=present)
         if volume:
             config['instructions'] = ('用户查询或要求调音量时，先委派 set_volume，等设备回执再回答。\n'
                                       + config['instructions'])
@@ -410,7 +451,8 @@ def checked_offer(body, social=False):
                     tool['description'] = concise[tool['name']]
         if behavior:
             config['instructions'] = (
-                '设备动作必须先委派，静候本轮执行回执。回正→center_head({})，庆祝→set_expression(gesture=cheer)。'
+                ('无调用或无回执禁止说完成。回正用 center_head，庆祝用 set_expression(cheer)。' if modern else
+                 '设备动作必须先委派，静候本轮执行回执。回正→center_head({})，庆祝→set_expression(gesture=cheer)。') +
                 '动作开仅代表允许。没有本轮成功回执不得说做了，只说未确认，不重试。\n'
                 + config['instructions'])
             next(t for t in response['tools'] if t.get('name')=='look_at')['description'] = (
@@ -419,12 +461,23 @@ def checked_offer(body, social=False):
             expression['parameters']['properties']['gesture']['description'] = (
                 '点头 nod, 摇头 shake, 双点头 bounce, 兴奋庆祝抬头左右摆 cheer, 疑惑 puzzle, 思考 muse, '
                 '害羞 shy, 失落 droop, 惊讶 wow, 俏皮 peek_l or peek_r, 开心轻摆 sway. Face only none.')
-            response['instructions'] = (
-                '回正 => center_head({}). Confirm only actual moves from this turn. '
-                'Combination gestures MUST use one set_expression, never look_at or multiple calls. '
-                '庆祝/兴奋抬头左右轻摆 => gesture=cheer, emotion=Surprise, then_emotion=Happy, '
-                'gaze=then_gaze=auto, intensity=0.9, duration_ms=4000, carry_s=0. '
-                'Vary reactions. Keep face-only silent if requested. ' + response['instructions'])
+            if not present:
+                response['instructions'] = (
+                    '回正 => center_head({}). Confirm only actual moves from this turn. '
+                    'Combination gestures MUST use one set_expression, never look_at or multiple calls. '
+                    '庆祝/兴奋抬头左右轻摆 => gesture=cheer, emotion=Surprise, then_emotion=Happy, '
+                    'gaze=then_gaze=auto, intensity=0.9, duration_ms=4000, carry_s=0. '
+                    'Vary reactions. Keep face-only silent if requested. ' + response['instructions'])
+        if modern:
+            config['instructions'] = ('仅本轮输入以[QUIET_FACE]开头时静默判断，不出声、不转述。'
+                                      + config['instructions'])
+            response['instructions'] = ('Only on [QUIET_FACE] input: set_expression or no tool. '
+                'No text or other tools in that check. Otherwise: ' + response['instructions'])
+            expression['parameters']['properties']['gesture']['description'] += (
+                ' 左侧环弧 arc_l, 右侧环弧 arc_r, vee/inv_v 双挑, soft_no/firm_no 摇头, nod_l 左点头, nod_r 右点头, '
+                'salute 致意, hello 招呼, giggle 偷笑, agree 赞同, listen 侧听, wonder 探望, relief 释然, scan 环顾.')
+        if present:
+            stage.expand(config)
         return json.dumps(dict(session=config, transport=transport(doc)),
                           separators=(',', ':'), ensure_ascii=False).encode()
     if session.get('instructions') == 'StackChan Alpha 4 face':
@@ -694,16 +747,19 @@ def exchange(stream, channel, kind, create=signal_offer, social=False):
         offer = checked_offer(request, social)
         profile = json.loads(request)['session'].get('instructions')
         if profile in ALPHA_PROFILES:
+            if profile == stage.PROFILE:
+                profile = ALPHA_NATURAL
             channel.alpha_vision = True
-            channel.alpha_behavior = profile == ALPHA_BEHAVIOR
-            channel.alpha_view = profile in (ALPHA_VIEW, ALPHA_VOLUME, ALPHA_BEHAVIOR)
+            channel.semantic = profile == ALPHA_NATURAL
+            channel.alpha_behavior = profile in (ALPHA_BEHAVIOR, ALPHA_NATURAL)
+            channel.alpha_view = profile in (ALPHA_VIEW, ALPHA_VOLUME, ALPHA_BEHAVIOR, ALPHA_NATURAL)
             channel.direct_home = profile == ALPHA_LAN
-            channel.alpha_agent = profile in (ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME, ALPHA_BEHAVIOR)
+            channel.alpha_agent = profile in (ALPHA_AGENT, ALPHA_LAN, ALPHA_VIEW, ALPHA_VOLUME, ALPHA_BEHAVIOR, ALPHA_NATURAL)
         phase = "upstream"
         answer = answer_only(create(offer))
-        if profile == ALPHA_BEHAVIOR:
+        if profile in (ALPHA_BEHAVIOR, ALPHA_NATURAL):
             import behaviors
-            answer = behaviors.attach(answer)
+            answer = behaviors.attach(answer, modern=profile == ALPHA_NATURAL)
         phase = "return"
         for record in records(b'A', answer):
             stream.send(channel.pack(kind, record))

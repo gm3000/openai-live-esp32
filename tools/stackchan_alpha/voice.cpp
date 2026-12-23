@@ -10,6 +10,11 @@
 #include "ToolReceipts.hpp"
 #include "LiveFeedback.hpp"
 #include "VolumeTool.hpp"
+#include "SoundFocus.hpp"
+#include "GccPhat.hpp"
+#include "MicLink.hpp"
+#include <memory>
+#include <new>
 #include "live.h"
 #include "ViewConsent.hpp"
 #include "../../examples/stackchan/main/ExpressionTool.hpp"
@@ -22,6 +27,7 @@
 #include "../../examples/stackchan/main/FaceDrawing.hpp"
 #include "../../examples/stackchan/main/StatusIcons.hpp"
 #include "alpha_face.hpp"
+#include "Stage.hpp"
 LV_FONT_DECLARE(stackchan_zh);
 
 extern "C" esp_err_t __wrap_nvs_flash_erase() { return ESP_ERR_NOT_SUPPORTED; }
@@ -29,13 +35,32 @@ extern "C" esp_err_t __wrap_nvs_flash_erase_partition(const char *) { return ESP
 
 uint32_t alpha_tx_starvations();
 namespace {
-constexpr char tag[] = "Alpha8.5.2";
-static_assert(LIVE_MAX_FUNCTION_TOOLS == 10);
+#ifdef STACKCHAN_MOON13
+constexpr char tag[] = "Alpha13.5.0";
+#else
+constexpr char tag[] = "Alpha12.0.2";
+#endif
+static_assert(LIVE_MAX_FUNCTION_TOOLS == 11);
 AudioCodec *codec;
+std::atomic<bool> dual{};
+using alpha_mic::sound;
+using alpha_mic::GccPhat;
+GccPhat *live_phat{};
+GccPhat *new_phat() {
+    void *p=heap_caps_malloc(sizeof(GccPhat),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    return p ? new(p) GccPhat() : nullptr;
+}
+void free_phat(GccPhat *&p) {
+    if (!p) return;
+    p->~GccPhat();
+    memset(static_cast<void *>(p),0,sizeof(GccPhat));
+    heap_caps_free(p);
+    p=nullptr;
+}
 std::mutex volume_lock;
 alpha_voice::Volume speaker_volume;
 std::atomic<int> show_volume{-1};
-enum Action { None, Start, Stop, Back };
+enum Action { None, Start, Stop, Back, MicTest };
 std::atomic<Action> pending{None};
 lv_obj_t *start, *stop, *back, *actions, *tracking, *eye, *view_label;
 lv_obj_t *motion_message;
@@ -65,7 +90,14 @@ esp_err_t open_audio(void *) {
     if (codec->output_enabled() && !codec->SetLiveVolume(level)) return ESP_FAIL;
     codec->EnableLiveOutput(level);
     ESP_LOGI(tag, "Live speaker base=%d level=%d", base, level);
-    codec->EnableInput(true);
+    sound.allow(false);
+    sound.speech=0;
+    sound.vacant=0;
+    live_phat=new_phat();
+    dual=live_phat && codec->EnableLivePair();
+    ESP_LOGI(tag,"SoundFocus PHAT bias=%d workspace=%u",int(std::lround(1000*sound.center)),unsigned(sizeof(GccPhat)));
+    if (!dual) codec->EnableInput(true);
+    ESP_LOGI(tag,"SoundFocus dual=%d mask=%d",int(dual.load()),dual ? 5 : 3);
     return ESP_OK;
 }
 
@@ -73,6 +105,9 @@ void close_audio(void *) {
     std::lock_guard<std::mutex> guard(volume_lock);
     show_volume = -1;
     codec->EnableInput(false);
+    dual=false;
+    free_phat(live_phat);
+    sound.allow(false);
     codec->EnableOutput(false);
 }
 
@@ -95,12 +130,21 @@ esp_err_t capture(void *, int16_t *pcm, size_t count) {
     int16_t stereo[960];
     if (count > 480 || codec->ReadPCM(stereo, 2 * count) != int(2 * count)) return ESP_FAIL;
     for (size_t i = 0; i < count; ++i) pcm[i] = stereo[i * 2];
+    if (dual && count==alpha_mic::frames) {
+        const auto start=esp_timer_get_time();
+        const uint32_t now=start/1000;
+        if (sound.ready(now)) {
+            const auto sample=live_phat->analyze(stereo);
+            sound.publish(now,sample,unsigned(esp_timer_get_time()-start));
+        }
+    }
     return ESP_OK;
 }
 
 esp_err_t play(void *, const int16_t *pcm, size_t count) {
     while (count) {
         const auto n = std::min(count, size_t(480));
+        sound.playback(esp_timer_get_time()/1000,pcm,n);
         if (codec->WritePCM(pcm, n) != int(n)) return ESP_FAIL;
         stackchan::face::speaker.push(pcm, n);
         pcm += n;
@@ -216,7 +260,7 @@ void show_content(uint32_t now, bool live) {
         lv_obj_remove_flag(preview_panel,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_move_to_index(preview_panel,0);
     } else if (next) alpha_vision::release_preview(next);
-    lv_obj_set_flag(face_panel,LV_OBJ_FLAG_HIDDEN,preview || clock.total);
+
     lv_obj_set_flag(clock_panel,LV_OBJ_FLAG_HIDDEN,preview || !clock.total);
     if (clock.total) lv_obj_set_y(clock_panel,43+drawer.offset*21/64);
 }
@@ -259,6 +303,11 @@ void swipe(lv_event_t *e) {
         return;
     }
     if (lv_event_get_code(e)==LV_EVENT_LONG_PRESSED) {
+        if (!in_call && !timer_state.total && !preview && !alpha_vision::enabled() &&
+            pressed.x>=240 && pressed.y<40 && pos.x>=240 && pos.y<40) {
+            pending=MicTest;
+            return;
+        }
         if (timer_state.total && !preview && pressed.y>=56 && pressed.y<150 &&
             std::abs(pos.y-pressed.y)<12 && std::abs(pos.x-pressed.x)<12)
             hybrid::countdown.cancel();
@@ -282,6 +331,160 @@ lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, const char *text, uint3
     return l;
 }
 
+// Runs on the GPT-LIVE app loop only while idle. LVGL owns the touch callback.
+// Showing the prompt does not open either microphone.
+std::atomic<bool> mic_tap{false},mic_lan{false};
+void mic_probe() {
+    using namespace alpha_mic;
+    if (alpha_vision::enabled() || face::gestures_enabled ||
+        hybrid::countdown.read(esp_timer_get_time()/1000).total ||
+        codec->input_sample_rate()!=24000 || codec->input_channels()!=2 ||
+        codec->input_enabled()) return;
+    lv_obj_t *panel, *title, *stage, *note, *remote;
+    {
+        LvglLockGuard guard;
+        panel=lv_obj_create(lv_screen_active());
+        lv_obj_set_size(panel,320,240);
+        lv_obj_center(panel);
+        lv_obj_remove_flag(panel,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(panel,lv_color_hex(0x09151b),0);
+        lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
+        lv_obj_set_style_border_width(panel,0,0);
+        title=label(panel,&lv_font_montserrat_16,"DUAL MIC   /   23 s",0x62e5be);
+        lv_obj_align(title,LV_ALIGN_TOP_MID,0,14);
+        stage=label(panel,&lv_font_montserrat_24,"Local only",0xffffff);
+        lv_obj_align(stage,LV_ALIGN_CENTER,0,-15);
+        note=label(panel,&lv_font_montserrat_16,"Tap center for local test",face::grey);
+        lv_obj_align(note,LV_ALIGN_CENTER,0,13);
+        remote=lv_button_create(panel);
+        lv_obj_set_size(remote,254,46);
+        lv_obj_align(remote,LV_ALIGN_BOTTOM_MID,0,-2);
+        lv_obj_set_style_bg_color(remote,lv_color_hex(0x985100),0);
+        lv_obj_remove_flag(remote,LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_center(label(remote,&lv_font_montserrat_16,"Send audio to Mac mini",0xffffff));
+        mic_lan=false;
+        mic_tap=false;
+        lv_obj_add_event_cb(remote,[](lv_event_t*){
+            mic_lan=true;
+            mic_tap=true;
+        },LV_EVENT_SHORT_CLICKED,nullptr);
+        lv_obj_add_event_cb(panel,[](lv_event_t*){mic_tap=true;},LV_EVENT_SHORT_CLICKED,nullptr);
+    }
+    const auto timeout=esp_timer_get_time()+10000000;
+    while (!mic_tap && esp_timer_get_time()<timeout) GetHAL().delay(25);
+    if(mic_tap.exchange(false) && !alpha_vision::enabled() && !face::gestures_enabled) {
+        const bool paired=mic_lan.exchange(false);
+        {
+            LvglLockGuard guard;
+            lv_obj_add_flag(remote,LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(title,paired ? "DUAL MIC  /  MAC MINI" : "DUAL MIC  /  LOCAL");
+            lv_label_set_text(stage,paired ? "Connecting..." : "Quiet");
+            lv_obj_align(note,LV_ALIGN_BOTTOM_MID,0,-14);
+            lv_label_set_text(note,"Tap anywhere to stop");
+        }
+        std::unique_ptr<MicLink> link;
+        if (paired) link.reset(new(std::nothrow) MicLink([]{return mic_tap.load();}));
+        bool ready=!paired || (link && link->start());
+        if (ready && !mic_tap) {
+            LvglLockGuard guard;
+            lv_label_set_text(title,paired ? "MIC ON  /  MAC MINI" : "MIC ON  /  LOCAL");
+            lv_label_set_text(stage,"Quiet");
+        }
+        const auto began=esp_timer_get_time();
+        const bool opened=ready && !mic_tap && codec->EnableMicProbe();
+        ESP_LOGI(tag,"DualMic begin rate=24000 slots=0,1,2,3 opened=%d",int(opened));
+        int16_t *pcm=static_cast<int16_t*>(heap_caps_calloc(4*frames,sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        Window windows[3]{}, phat_window{};
+        Center calibration{};
+        auto *probe=new_phat();
+        int last=-1;
+        unsigned chunks=0;
+        bool failed=!opened || !pcm || !probe;
+        unsigned sent=0, send_peak=0;
+        while(!failed && !mic_tap) {
+            const int ms=int((esp_timer_get_time()-began)/1000);
+            if(ms>=23000 || chunks>=1150) break;
+            const int phase=ms<3000?0:ms<9000?1:ms<16000?2:3;
+            constexpr const char *names[]={"Quiet","Center","Your left","Your right"};
+            constexpr int ends[]={3000,9000,16000,23000};
+            const int second=(ms/1000);
+            if(second!=last) {
+                last=second;
+                LvglLockGuard guard;
+                lv_label_set_text_fmt(stage,"%s   %d",names[phase],(ends[phase]-ms+999)/1000);
+            }
+            if(codec->ReadPCM(pcm,4*frames)!=4*frames) { failed=true; break; }
+            ++chunks;
+            if (probe) {
+                const auto t=esp_timer_get_time();
+                const auto direction=probe->analyze(pcm,4);
+                auto &w=phat_window;
+                const auto elapsed=unsigned(esp_timer_get_time()-t);
+                w.add(direction,elapsed);
+                if (paired) {
+                    const auto before=esp_timer_get_time();
+                    if (!link->send_frame(sent,ms,direction,elapsed,pcm)) { failed=true; break; }
+                    ++sent;
+                    send_peak=std::max(send_peak,unsigned(esp_timer_get_time()-before));
+                }
+                if (w.count==25) {
+                    float lag=w.median();
+                    if (phase==1 && ms>=4500 && w.valid>=6) calibration.add(lag);
+                    ESP_LOGI(tag,"DualMic PHAT ms=%d phase=%d valid=%u lag=%d us=%u,%u",
+                        ms,phase,w.valid,int(std::lround(1000*lag)),w.cost_us/25,w.peak_us);
+                    w={};
+                }
+            }
+            for(int slot=1;slot<4;++slot) {
+                const auto t=esp_timer_get_time();
+                const auto sample=measure(pcm,4,slot);
+                auto &w=windows[slot-1];
+                w.add(sample,unsigned(esp_timer_get_time()-t));
+                if(w.count==25) {
+                    ESP_LOGI(tag,"DualMic ms=%d phase=%d rms=%d,%d clip=%u,%u same=%u valid=%u corr=%d lag=%d us=%u,%u pair=0%d",
+                        ms,phase,int(std::sqrt(w.power[0]/25)),int(std::sqrt(w.power[1]/25)),
+                        w.clip[0],w.clip[1],w.equal,w.valid,w.valid?int(1000*w.corr/w.valid):0,
+                        int(std::lround(1000*w.median())),w.cost_us/25,w.peak_us,slot);
+                    w={};
+                }
+            }
+        }
+        if(opened) codec->EnableInput(false);
+        free_phat(probe);
+        if (paired) {
+            const bool ack=!failed && !mic_tap && link->finish();
+            ESP_LOGI(tag,"DualMic MacMini sent=%u ack=%d peak_send_us=%u",sent,int(ack),send_peak);
+            failed=!ack && !mic_tap;
+        }
+        const bool updated=!paired && !failed && !mic_tap && calibration.estimate(sound.center);
+        ESP_LOGI(tag,"DualMic PHAT calibrated=%d windows=%u bias=%d kept=%u",
+                 int(updated),calibration.n,int(std::lround(1000*sound.center)),calibration.kept);
+        if(pcm) {
+            memset(pcm,0,4*frames*sizeof(int16_t));
+            heap_caps_free(pcm);
+        }
+        ESP_LOGI(tag,"DualMic end frames=%u ms=%d stopped=%d error=%d input=%d",chunks,
+                 int((esp_timer_get_time()-began)/1000),int(mic_tap.load()),int(failed),int(codec->input_enabled()));
+        if (paired && !mic_tap) {
+            {
+                LvglLockGuard guard;
+                lv_label_set_text(title,"MIC OFF  /  MAC MINI");
+                lv_label_set_text(stage,failed ? "Link failed" : "Test complete");
+                lv_label_set_text(note,"No recording saved");
+            }
+            GetHAL().delay(1200);
+        }
+    }
+    {
+        LvglLockGuard guard;
+        lv_obj_delete(panel);
+        pending=None;
+    }
+}
+
+#include "StageView.inc"
+
 void screen_init() {
     LvglLockGuard guard;
     auto *screen = lv_obj_create(nullptr);
@@ -296,6 +499,16 @@ void screen_init() {
         lv_obj_get_coords(clock_panel,&area);
         face::draw_countdown(e,area,timer_state,flashing);
     },LV_EVENT_DRAW_MAIN,nullptr);
+    init_stage(screen);
+#ifdef STACKCHAN_MOON13
+    const auto before=heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const auto started=esp_timer_get_time();
+    int sum=0;
+    for (int i=0;i<1000;++i) sum+=sc_beat(i*10,12000,3)+sc_seconds(i)+sc_strength(i,400,15000,80);
+    const auto elapsed_us=esp_timer_get_time()-started;
+    ESP_LOGI(tag,"MoonBit probe=%d sum=%d us=%lld internal_delta=%d",int(sc_probe()),sum,
+        (long long)elapsed_us,int(before)-int(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+#endif
     icon = face::FaceDrawing::box(screen, 44, 36, 0, false);
     lv_obj_add_event_cb(icon, draw_icon, LV_EVENT_DRAW_MAIN, nullptr);
     eye = face::FaceDrawing::box(screen, 44, 36, 0, false);
@@ -328,6 +541,7 @@ void screen_init() {
     lv_obj_set_pos(hint, 143, 236);
     touch = face::FaceDrawing::box(screen, 320, 240, 0, false);
     lv_obj_add_flag(touch, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(touch, dismiss_card, LV_EVENT_SHORT_CLICKED, nullptr);
     lv_obj_add_event_cb(touch, swipe, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(touch, swipe, LV_EVENT_LONG_PRESSED, nullptr);
     lv_obj_add_event_cb(touch, swipe, LV_EVENT_RELEASED, nullptr);
@@ -483,9 +697,12 @@ void render(const live_esp32_status_t &s, bool wifi) {
         }
         ++face::displayed;
     }
-    const bool active = expression.valid(now);
-    blend.step(now, active ? expression.phase(now) : face::Mood::Calm,
-               active ? expression.strength(now) : 0, live);
+    show_content(now,live);
+    bool panel=false;
+    const int beat=render_stage(now,live,s.standby,new_turn || incoming || cue,anim.mode==face::Mode::Speaking,panel);
+    const bool active = beat>=0 || expression.valid(now);
+    blend.step(now, beat>=0 ? face::Mood(beat) : active ? expression.phase(now) : face::Mood::Calm,
+               beat>=0 ? 85 : active ? expression.strength(now) : 0, live);
     auto mood = s.standby && live ? face::Mood::Sleepy :
                 blend.amount ? blend.mood : face::Mood::Calm;
     face::lighting = face::chat_active && blend.amount ?
@@ -495,6 +712,28 @@ void render(const live_esp32_status_t &s, bool wifi) {
                          unsigned(mood), s.playout_rebuffers, s.rtp_playout_gaps,
                          s.rtp_stalls, s.control_cycle_over_20ms);
     const auto gaze = alpha_vision::eyes(now);
+    const unsigned vacant=sound.vacant.load();
+    const uint32_t focus_now=esp_timer_get_time()/1000;
+    const bool can_look=dual && face::chat_active && gaze.enabled && !gaze.locked &&
+                alpha_mic::recent_empty(focus_now,vacant) && !s.tool_busy && !s.photo_busy &&
+                !active && !hybrid::view.indicator() && !stackchan::tracking::pauses;
+    sound.allow(can_look && !output,face::gestures_enabled.load());
+    if (!face::gestures_enabled || !can_look || output)
+        sound.speech=0;
+    else if (user && input && *input->text) sound.speech=now;
+    const int level=sound.direction(esp_timer_get_time()/1000);
+    static alpha_mic::Look look;
+    const int side=look.update(focus_now,level,can_look);
+    static int shown_side;
+    if (side!=shown_side) {
+        ESP_LOGI(tag,"SoundFocus eye=%d",side);
+        shown_side=side;
+    }
+    static int shown_level;
+    if (level!=shown_level) {
+        ESP_LOGI(tag,"SoundFocus level=%d actions=%d",level,int(face::gestures_enabled.load()));
+        shown_level=level;
+    }
     if (!gaze.enabled && hybrid::view.indicator()) hybrid::view.stop();
     const bool watching = hybrid::view.indicator();
     if (watching == lv_obj_has_flag(view_label, LV_OBJ_FLAG_HIDDEN)) {
@@ -521,11 +760,11 @@ void render(const live_esp32_status_t &s, bool wifi) {
         lv_obj_set_style_bg_color(tracking, lv_color_hex(gaze.enabled ? 0x00745d : 0x36465b), 0);
     }
     static int dx, dy;
-    dx += std::clamp((gaze.locked ? gaze.x : anim.gaze)-dx,-4,4);
+    dx += std::clamp((gaze.locked ? gaze.x : side ? side*14 : anim.gaze)-dx,-4,4);
     dy += std::clamp((gaze.locked ? gaze.y : anim.lift)-dy,-4,4);
-    show_content(now,live);
-    if (!timer_state.total && !preview) features.draw(anim, mood, live && !s.standby ? blend.amount : 100, now,
-                  dx, dy, active ? expression.direction(now) : face::Gaze::Auto, drawer.offset * 27 / 64,
+    lv_obj_set_flag(face_panel,LV_OBJ_FLAG_HIDDEN,panel || timer_state.total || preview);
+    if (!timer_state.total && !preview && !panel) features.draw(anim, mood, live && !s.standby ? blend.amount : 100, now,
+                  dx, dy, beat==int(face::Mood::Thinking) ? face::Gaze::UpLeft : beat>=0 ? face::Gaze::Auto : active ? expression.direction(now) : face::Gaze::Auto, drawer.offset * 27 / 64,
                   connecting, s.standby, false);
     auto next = face::agent_icon(live, connecting, s.webrtc_lost, s.muted, anim.mode, now - live_since);
     if (next != icon_state || next == face::AgentIcon::Connecting || next == face::AgentIcon::Live ||
@@ -561,6 +800,7 @@ extern "C" void gpt_live_run() {
     };
     cfg.execute_tool = [](void *ctx,const char *name,const char *args,char *out,size_t cap,
                           bool (*cancelled)(void *),void *token) -> esp_err_t {
+        if (!strcmp(name,"stage")) return present(args,out,cap,cancelled,token);
         if (!strcmp(name,"set_view")) return set_view(args,out,cap,cancelled,token);
         if (!strcmp(name,"set_volume")) return set_volume(args,out,cap,cancelled,token);
         if (strcmp(name,"countdown"))
@@ -577,7 +817,7 @@ extern "C" void gpt_live_run() {
         return !strcmp(name, "get_visual_context") && alpha_vision::enabled();
     };
     cfg.model = "gpt-live-1.1";
-    cfg.instructions = "StackChan Alpha 8 behavior";
+    cfg.instructions = "StackChan Alpha 12 stage";
     cfg.responses_model = "gpt-6-luna";
     cfg.wake_on_speech = true;
     cfg.idle_timeout_s = 30;
@@ -602,6 +842,9 @@ extern "C" void gpt_live_run() {
         live_esp32_status(&s);
         bool wifi = board::wifi_ready();
         switch (pending.exchange(None)) {
+        case MicTest:
+            if (!s.busy && !s.active && !s.webrtc_connected) mic_probe();
+            break;
         case Start:
             alpha_vision::enable(false);
             if (wifi && !s.busy) ESP_ERROR_CHECK_WITHOUT_ABORT(live_esp32_start());
@@ -628,6 +871,13 @@ extern "C" void gpt_live_run() {
                 unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)),
                 unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)),
                 unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+            if (s.busy) ESP_LOGI(tag,"SoundFocus frames=%u valid=%u us=%u peak=%u",
+                sound.measured.load(),sound.accepted.load(),sound.cost.load(),sound.peak.load());
+            if (s.busy) ESP_LOGI(tag,"SoundFocus eligible=%u left=%u right=%u resets=%u",
+                sound.eligible.load(),sound.minus.load(),sound.plus.load(),sound.resets.load());
+            if (s.busy) ESP_LOGI(tag,"SoundFocus suppressed_frames=%u switches=%u",
+                sound.suppressed.load(),sound.switches.load());
+            if (s.busy) ESP_LOGI(tag,"SoundFocus stable_frames=%u",sound.stable_frames.load());
             next_log = now + 5000000;
             was_busy = s.busy;
         }

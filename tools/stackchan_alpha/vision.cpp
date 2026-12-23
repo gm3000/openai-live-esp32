@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "vision.hpp"
+#include "Stage.hpp"
 #include "VisionWindow.hpp"
 #include "AudioPriority.hpp"
 #include "AudioTrial.hpp"
 #include "follow.hpp"
+#include "SoundFocus.hpp"
 #include "Relay.hpp"
 #include "GrayJpeg.hpp"
 #include "hal/board/stackchan_camera.h"
@@ -200,11 +202,30 @@ bool apply_gaze(const uint8_t *p, tracking::Filter &filter, const PendingFrame &
         seen = uint32_t(now);
     } else if (p[5]>1) gaze=0;
     vision_ms=now-frame.started;
-    static uint32_t last_step;
-    if (!waiting && t.found && t.step.moving() && now-frame.captured<500 && !tracking::hold_until &&
+    static uint32_t last_step, last_sound;
+    auto &sound=alpha_mic::sound;
+    const uint32_t tick=now;
+    const bool empty=p[5]==0 && now-frame.captured<400 && (epoch&3)==Chat;
+    sound.vacant=empty ? uint32_t(frame.captured) : 0;
+    const int level=sound.direction(tick);
+    unsigned speech=sound.speech.load();
+    const bool locked=eyes(tick).locked;
+    const bool blocked=waiting || tracking::hold_until || view.indicator() || speaking_now || !face::chat_active;
+    const bool seek=alpha_mic::can_seek(tick,level,speech,last_sound,empty,locked,blocked);
+    if (std::abs(level)==3 && !seek)
+        ESP_LOGI(tag,"SoundFocus wait empty=%d locked=%d blocked=%d speech=%d cooldown=%d",
+                 int(empty),int(locked),int(blocked),int(speech && tick-speech<1600),
+                 int(last_sound && tick-last_sound<8000));
+    if ((seek || (!waiting && t.found && t.step.moving() && now-frame.captured<500 && !tracking::hold_until)) &&
         uint32_t(now)-last_step>=2000 && !interrupt_follow(&generation)) {
-        last_step=uint32_t(now);
-        const auto step=head_step(t.step);
+        if (seek) {
+            if (sound.direction(uint32_t(ms()))!=level || !sound.speech.compare_exchange_strong(speech,0))
+                return true;
+            last_sound=tick;
+            ESP_LOGI(tag,"SoundFocus seek=%d",level);
+        }
+        last_step=tick;
+        const auto step=head_step(seek ? tracking::Offset{level<0 ? -5 : 5,0} : t.step);
         auto result=tracking::move(step,interrupt_follow,&generation);
         filter={};
         ESP_LOGI(tag,"follow step=%d,%d result=%s", step.x,step.y,esp_err_to_name(result));
@@ -433,6 +454,7 @@ TaskHandle_t listener{};
 void listen_worker(void *) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        if (auto job=stackchan::stage::ticket.exchange(0)) stackchan::stage::move(job);
         if (auto id=face::nod_ticket.take(ms())) tracking::listen_nod(id);
     }
 }
@@ -526,6 +548,8 @@ bool enable(bool on, bool local) {
     if (!state.compare_exchange_strong(current,((current&~3u)+4)|mode)) return false;
     ++tracking::epoch;
     tracking::enabled=on;
+    alpha_mic::sound.vacant=0;
+    alpha_mic::sound.speech=0;
     gaze=0;
     return true;
 }

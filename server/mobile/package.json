@@ -1,0 +1,1 @@
+{"name":"stackchan-mobile","private":true,"type":"module","scripts":{"build":"tsc --noEmit && vite build"},"devDependencies":{"typescript":"5.9.2","vite":"6.3.6"}}

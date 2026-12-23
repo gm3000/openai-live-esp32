@@ -15,6 +15,7 @@ DEVICE = {
     "set_expression": "表情与动作",
     "countdown": "倒计时",
     "set_view": "看物模式",
+    "stage": "表演和屏幕",
     "set_volume": "扬声器音量",
     "get_head_pose": "读取头部姿态",
     "look_at": "转头",

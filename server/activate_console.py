@@ -1,4 +1,4 @@
-"""Switch the existing Mac mini LaunchAgent between v100a85 and v100a851 when idle."""
+"""Switch the existing Mac mini LaunchAgent between v100a1050 and v100a1200 when idle."""
 import argparse
 from datetime import datetime
 import os
@@ -34,7 +34,7 @@ def activate(rollback, serial_idle=False, check_heartbeat=False):
     os.umask(0o077)
     before = PLIST.read_bytes()
     config = plistlib.loads(before)
-    old, new = ROOT/'v100a85', ROOT/'v100a851'
+    old, new = ROOT/'v100a1050', ROOT/'v100a1200'
     if rollback:
         old, new = new, old
     if config['WorkingDirectory'] == str(new):

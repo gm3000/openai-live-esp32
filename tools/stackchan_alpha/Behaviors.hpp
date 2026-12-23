@@ -3,14 +3,35 @@
 #include "cJSON.h"
 #include <cstdint>
 #include <atomic>
+#include <algorithm>
+#include <cmath>
 #include <string_view>
 
 namespace stackchan::behavior {
-inline constexpr const char *names[] = {"bounce","cheer","puzzle","muse","shy","droop","wow","peek_l","peek_r","sway"};
+inline constexpr const char *names[] = {"bounce","cheer","puzzle","muse","shy","droop","wow","peek_l","peek_r","sway",
+    "arc_l","arc_r","vee","inv_v","soft_no","firm_no","nod_l","nod_r","salute",
+    "hello","giggle","agree","listen","wonder","relief","scan"};
 constexpr unsigned slots = sizeof(names)/sizeof(*names);
 inline unsigned index(std::string_view name) {
     for (unsigned i=0;i<slots;++i) if (name==names[i]) return i;
     return slots;
+}
+// Smoothstep plus opposed axis phase offsets forms a bounded quadratic arc.
+// Each offset is monotone with slope <= 1.4. Reserve that factor in the
+// segment time so the fastest axis stays within the existing velocity cap.
+inline unsigned curve_ms(int x,int y) {
+    const unsigned d=std::max(std::abs(x),std::abs(y));
+    return std::max(400u,(175u*d+11u)/12u);
+}
+inline int curve(int start,int end,unsigned elapsed,unsigned ms,bool pitch) {
+    if (elapsed>=ms) return end;
+    const double t=double(elapsed)/ms, u=t*t*(3-2*t);
+    const double phase=u+(pitch ? .4 : -.4)*u*(1-u);
+    return int(std::lround(start+(end-start)*phase));
+}
+inline unsigned tempo(unsigned duration,unsigned total,unsigned count) {
+    if (duration<=4000 || total>=3500 || !count) return 0;
+    return std::min({100u,(duration-4000)/20,(3500-total)/count});
 }
 struct Beat { int yaw{}, pitch{}, hold{}; };
 struct Score { int gain{}, delay{}; Beat frames[4]{}; unsigned count{}; };
@@ -96,10 +117,9 @@ inline bool decode(const cJSON *root,Library &out) {
 inline bool install(const char *answer,size_t length) {
     library={};
     cJSON *root=cJSON_ParseWithLength(answer,length);
-    Library next{};
-    const bool valid=decode(root,next);
+    const bool valid=decode(root,library);
     cJSON_Delete(root);
-    if (valid) library=next;
+    if (!valid) library={};
     return valid;
 }
 } // namespace stackchan::behavior

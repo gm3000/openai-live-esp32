@@ -26,6 +26,9 @@
 #include <cstdio>
 #include <new>
 
+#ifdef STACKCHAN_ALPHA
+#include "Stage.hpp"
+#endif
 namespace stackchan {
 namespace {
 constexpr char TAG[] = "StackMotion";
@@ -308,7 +311,11 @@ void init() {
 
 static esp_err_t perform(const tracking::Offset *follow, const char *name, const char *arguments,
                        char *out, size_t cap, bool (*cancelled)(void *),
-                       void *context, bool listening_nod = false) {
+                       void *context, bool listening_nod = false
+#ifdef STACKCHAN_ALPHA
+                       , unsigned story_slot = behavior::slots
+#endif
+                       ) {
   if (!out || cap < 128 || !name || !arguments || !cancelled)
     return ESP_ERR_INVALID_ARG;
   out[0] = 0;
@@ -323,6 +330,14 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   auto interrupted=[] {return false;};
 #endif
 #ifdef STACKCHAN_FACE
+#ifdef STACKCHAN_ALPHA
+  if (story_slot<behavior::slots) {
+    slot=story_slot;
+    gesture=face::Gesture::Sequence;
+    amplitude=65;
+    hold_ms=3000;
+  } else
+#endif
   if (listening_nod) {
     gesture = face::Gesture::MicroNod;
     amplitude = 40;
@@ -514,7 +529,7 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
   }
   const auto segment_ms = [&](int y, int p) {
 #ifdef STACKCHAN_ALPHA
-    if (gesture==face::Gesture::Sequence) return duration_ms(y,p)+path.delay;
+    if (gesture==face::Gesture::Sequence) return behavior::curve_ms(y,p)+path.delay;
 #endif
     return acting ? face::gesture_duration(y, p, amplitude, hold_ms) : duration_ms(y, p);
   };
@@ -534,6 +549,11 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
     previous = end;
   }
 #ifdef STACKCHAN_ALPHA
+  if (gesture==face::Gesture::Sequence) {
+    const unsigned extra=behavior::tempo(hold_ms,total,path.count);
+    path.delay+=extra;
+    total+=extra*path.count;
+  }
   // Reserve a single short pause for the phrase boundary. Never slow the
   // audio task or wait for speech that might follow the tool receipt.
   const unsigned phrase_ms=gesture==face::Gesture::Sequence && total<=3340 ? 160 : 0;
@@ -568,11 +588,20 @@ static esp_err_t perform(const tracking::Offset *follow, const char *name, const
       unsigned elapsed = unsigned((esp_timer_get_time() - segment_start) / 1000);
       // Follow already set both positions before enabling torque. Avoid
       // re-sending a stationary axis every tick. Keep both feedback checks.
+      const auto target_at = [&](int a,int b,bool vertical) {
+#ifdef STACKCHAN_ALPHA
+        if (gesture==face::Gesture::Sequence)
+          return behavior::curve(a,b,elapsed,duration,vertical);
+#else
+        (void)vertical;
+#endif
+        return interpolate(a,b,elapsed,duration);
+      };
       ok = ((skip_stationary && start_y == end_y) ||
-            position(1, interpolate(start_y, end_y, elapsed, duration))) &&
+            position(1, target_at(start_y,end_y,false))) &&
            !stopped() &&
            ((skip_stationary && start_p == end_p) ||
-            position(2, interpolate(start_p, end_p, elapsed, duration)));
+            position(2, target_at(start_p,end_p,true)));
       if (++cycle % 5 == 0)
         ok = ok && !stopped() && measured(yaw, pitch);
       if (!ok || elapsed >= duration)
@@ -773,6 +802,22 @@ esp_err_t execute_tool(void *, const char *name, const char *arguments,
 
 #ifdef STACKCHAN_FACE
 #ifdef STACKCHAN_HYBRID
+#ifdef STACKCHAN_ALPHA
+void stage::move(unsigned id) {
+  auto stop=[](void *p) {
+    if ((stage::epoch.load()<<8)!=(*static_cast<unsigned *>(p)&~255u) ||
+        !face::chat_active.load() || !face::gestures_enabled.load()) return true;
+    live_esp32_status_t s{};
+    live_esp32_status(&s);
+    return !s.active || !s.webrtc_connected || s.standby || s.muted || s.photo_busy || s.tool_busy;
+  };
+  if (stop(&id)) return;
+  tracking::Pause pause;
+  char result[256]{};
+  perform(nullptr,"internal_story","{}",result,sizeof(result),stop,&id,false,(id&255)-1);
+  ESP_LOGI(TAG,"Story gesture: %s",result);
+}
+#endif
 void tracking::listen_nod(unsigned id) {
   auto stop = [](void *p) {
     if (face::nod_ticket.generation.load() != *static_cast<unsigned *>(p) ||

@@ -1,0 +1,10 @@
+export function sc_panel_ms(kind:number,value:number,waiting:boolean):number
+export function sc_math(a:number,b:number,subtract:boolean):number
+export function sc_points(score:number,value:number,answer:number):number
+export function sc_compare(value:number,answer:number):number
+export function sc_seconds(left:number):number
+export function sc_state(age:number,duration:number,gap:number,started:boolean):number
+export function sc_beat(elapsed:number,duration:number,count:number):number
+export function sc_cue(elapsed:number,speaking:boolean,first:boolean,enabled:boolean):number
+export function sc_second(elapsed:number,duration:number):boolean
+export function sc_strength(elapsed:number,duration:number,fade:number,intensity:number):number

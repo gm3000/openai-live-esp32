@@ -1,6 +1,7 @@
 """Paired LAN endpoint for signaling, vision and legacy audio sessions."""
 import argparse
 import metrics
+import mic_compare
 import ctypes as C
 import hashlib
 import hmac
@@ -449,10 +450,17 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                     packet = stream.recv(1)
                     message = channel.unpack(packet) if packet else None
                     if message and message[0] == EVENT:
-                        if handle_home(stream, channel, message[1], budget, sid):
-                            continue
-                        metrics.receive(message[1], heartbeat=(
-                            (lambda values: budget.heartbeat(sid, values)) if budget else None))
+                        if message[1] == mic_compare.START:
+                            import json
+                            try:
+                                summary = mic_compare.receive(stream,channel,EVENT)
+                            except (OSError,ValueError) as exc:
+                                print('MicCompare aborted',type(exc).__name__,flush=True)
+                            else:
+                                print('MicCompare result',json.dumps(summary),flush=True)
+                        elif not handle_home(stream, channel, message[1], budget, sid):
+                            metrics.receive(message[1], heartbeat=(
+                                (lambda values: budget.heartbeat(sid, values)) if budget else None))
                 elif pairing.local_vision:
                     # An idle camera must never inherit the previous conversation.
                     sid = None
@@ -474,6 +482,9 @@ def serve(sock, device, secret, once=False, perception=False, social=False, gest
                             # VIEW profile can mark frames for an on-demand lookup.
                             budget = Budget(contextual=True, demand_only=True,
                                             clock=getattr(channel, 'alpha_agent', False))
+                            if getattr(channel, 'semantic', False):
+                                from semantic_listener import Listener
+                                budget.listener = Listener()
                             budget.alpha_vision = True
                             budget.alpha_view = channel.alpha_view
                             budget.alpha_behavior = getattr(channel, "alpha_behavior", False)

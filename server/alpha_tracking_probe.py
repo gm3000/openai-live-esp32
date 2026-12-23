@@ -43,7 +43,7 @@ def agent_probe(direct=False):
             broker.PROFILE, home_tools.DB = old
 
 
-def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
+def probe(motion=False, agent=None, volume=False, behavior=False, manual=None, natural=False, listening=False, semantic=False):
     motion = motion or behavior
     direct = agent and agent.direct_home
     audio = media.synth('你好，只回答好。')
@@ -58,9 +58,19 @@ def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
         commands = ('请打开动作。','请做一组兴奋庆祝动作，先惊讶再开心，抬头左右轻摆。','请关闭动作。')
     if manual:
         commands = ('请做一个先惊讶再开心的庆祝动作，不要打开动作开关。','请回正。','请做一组兴奋庆祝动作，先惊讶再开心，抬头左右轻摆。')
+    if natural:
+        commands = ('请做一个开心的招呼动作，不要打开动作开关。','请做一次左侧环弧动作。','我今天终于拿到了期待很久的录用通知，太开心了！')
+    if listening:
+        commands = ('我想跟你讲一件今天发生的事情，你先听我慢慢说。',)
+    if semantic:
+        commands = ('请听我讲完再回答，昨天我出门的时候发现钱包不见了，里面有我所有的证件和刚取出来的几千块钱，我吓坏了，沿着整条路来来回回找了好多遍，连公交车站和路边的座椅下面都找了，心里特别难过，觉得再也找不回来了，结果就在我快绝望的时候，突然接到了一个好消息，原来一位好心的同学捡到了钱包还专门骑车送到我家门口，里面的钱和证件一点儿都没有少，我好开心啊，特别感激那位同学，一直笑到现在，我的故事讲完了，你觉得我应该怎么感谢他呢？',)
     for command in commands:
-        audio.extend([bytes(960)] * (635 if manual else 550 if agent else 395))
+        audio.extend([bytes(960)] * (220 if semantic else 635 if manual else 550 if agent else 395))
         audio.extend(media.synth(command))
+    end_audio = 2.8 + len(audio)*.02
+    mid_speech = []
+    mid_faces = []
+    start = None
     events = deque()
     calls = []
     pending = []
@@ -69,6 +79,10 @@ def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
 
     @host.SINK
     def receive(kind, data, size):
+        if semantic and kind == 0 and start and 14 < time.monotonic()-start < end_audio-1:
+            import array
+            if max(map(abs,array.array('h',ctypes.string_at(data,size))), default=0)>1200:
+                mid_speech.append(time.monotonic()-start)
         if kind == 1:
             event = json.loads(ctypes.string_at(data, size))
             if event['type'] in ('session.input_transcript.delta', 'session.output_transcript.delta'):
@@ -116,7 +130,7 @@ def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
                 if manual and int(now-start) != last_beat:
                     last_beat = int(now-start)
                     manual.heartbeat(json.loads(answer)['session']['id'],
-                                     dict(peer=1, tracking=0, actions=int(last_beat>=26)))
+                                     dict(peer=1, tracking=0, displayed=int(last_beat>=14), actions=int(not semantic and (listening or last_beat>=26))))
                 if now - start >= n * .02:
                     pcm = audio.popleft() if n >= 140 and audio else bytes(960)
                     host.check(lib.sc_mic(pcm, 960, n * 960), 'speech')
@@ -158,7 +172,15 @@ def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
                         elif name == 'set_expression' and motion:
                             calls.append((args.get('emotion'), args.get('gesture')))
                             result = 'Expression accepted. Gesture sequence completed, torque released.'
-                            if manual and last_beat<26:
+                            if semantic:
+                                if args.get('gesture')!='none':
+                                    raise RuntimeError('Unexpected gesture with actions off')
+                                if 14 < now-start < end_audio-1:
+                                    mid_faces.append(args.get('emotion'))
+                                result='Expression accepted. No gesture requested.'
+                            elif listening:
+                                result = 'Silent face and conditional micro nod queued once. No spoken confirmation.'
+                            elif manual and last_beat<26:
                                 result = 'Expression accepted. Gesture skipped: actions_disabled.'
                         elif name == ('set_actions' if motion else 'set_tracking'):
                             if set(args) != {'enabled'} or type(args['enabled']) is not bool:
@@ -180,7 +202,7 @@ def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
                 if sub['type'] == 'response.completed' and pending:
                     delay = 0
                     if manual:
-                        delay = .53 if calls[-1]=='center_head' else 2.4 if last_beat>=26 else .02
+                        delay = .02 if semantic or listening else .53 if calls[-1]=='center_head' else 2.4 if last_beat>=26 else .02
                         print(round(now-origin,3),'mock seconds',delay,flush=True)
                     receipt_at = now+delay
             if receipt_at is not None and now>=receipt_at:
@@ -197,7 +219,7 @@ def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
                 finished = not pending and (calls.count('host_home')==2 if direct else (('start', 30) in calls and 'host_home' in calls))
                 if agent and elapsed > 75 and not finished:
                     raise RuntimeError('Timed out waiting for agent tools')
-                if elapsed > (68 if manual else 50 if volume else 46 if motion or agent else 34) and not pending and (not agent or finished):
+                if elapsed > (34 if listening else 68 if manual else 50 if volume else 46 if motion or agent else 34) and not pending and (not agent or finished):
                     host.check(lib.sc_close(), 'close')
                     closing = True
             if state == host.CLOSED:
@@ -214,6 +236,20 @@ def probe(motion=False, agent=None, volume=False, behavior=False, manual=None):
             expected = [True, ('Surprise', 'cheer'), False]
         if manual:
             expected = [('Surprise','cheer'), 'center_head', ('Surprise','cheer')]
+        if natural:
+            if (pending or len(calls) != 3 or not all(isinstance(c, tuple) for c in calls)
+                    or calls[1][1] != 'arc_l' or calls[2][0] not in ('Happy','Surprise')):
+                raise RuntimeError(f'Unexpected reactions: {calls}')
+            return
+        if semantic:
+            print('During story:',mid_faces,'speech frames above threshold:',len(mid_speech))
+            if len(set(mid_faces))<2 or mid_speech:
+                raise RuntimeError('Check semantic choices and silence')
+            return
+        if listening:
+            if len(calls)!=1 or pending or not isinstance(calls[0],tuple) or calls[0][1]!='listen_nod':
+                raise RuntimeError(f'Unexpected listening plan: {calls}')
+            return
         if calls != expected or pending:
             raise RuntimeError(f'Unexpected switch calls: {calls}')
     finally:
@@ -230,8 +266,11 @@ if __name__ == '__main__':
     parser.add_argument('--volume', action='store_true', help='Simulate the Live speaker using an empty household profile')
     parser.add_argument('--agent', action='store_true', help='Isolated Alpha 7 shopping + timer smoke test')
     parser.add_argument('--direct-home', action='store_true', help='Test local shopping and todo without Sideband')
+    parser.add_argument('--natural', action='store_true', help='Simulate Alpha 9 left arc and personal news')
+    parser.add_argument('--listening', action='store_true', help='Check silent preselection via simulated actions-on heartbeat')
+    parser.add_argument('--semantic', action='store_true', help='Simulate a displayed listening cue and synthetic monologue')
     args = parser.parse_args()
-    if args.manual:
+    if args.manual or args.natural or args.listening or args.semantic:
         import sideband
         import home_tools
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,7 +278,10 @@ if __name__ == '__main__':
             home_tools.DB = Path(tmp)/'fixture.sqlite3'
             budget = sideband.Budget(contextual=True, clock=True, demand_only=True)
             budget.alpha_vision = budget.alpha_view = budget.alpha_behavior = True
-            probe(behavior=True, manual=budget)
+            if args.semantic:
+                from semantic_listener import Listener
+                budget.listener = Listener()
+            probe(behavior=True, manual=budget, natural=args.natural, listening=args.listening, semantic=args.semantic)
     elif args.volume or args.behavior:
         with tempfile.TemporaryDirectory() as tmp:
             broker.PROFILE = Path(tmp)/'empty.json'

@@ -129,7 +129,7 @@ target_include_directories(stackchan_alpha_tests PRIVATE examples/stackchan/main
 target_link_libraries(stackchan_alpha_tests PRIVATE cjson)
 target_compile_features(stackchan_alpha_tests PRIVATE cxx_std_17)
 target_compile_options(stackchan_alpha_tests PRIVATE -Wall -Wextra -Werror -Wpedantic -UNDEBUG)
-target_compile_definitions(stackchan_alpha_tests PRIVATE STACKCHAN_FACE=1 STACKCHAN_HYBRID=1 STACKCHAN_ALPHA=1 LIVE_MAX_FUNCTION_TOOLS=10)
+target_compile_definitions(stackchan_alpha_tests PRIVATE STACKCHAN_FACE=1 STACKCHAN_HYBRID=1 STACKCHAN_ALPHA=1 LIVE_MAX_FUNCTION_TOOLS=11)
 add_test(NAME stackchan_alpha COMMAND stackchan_alpha_tests)
 
 add_executable(stackchan_legacy_expression_tests tests/test_stackchan_expression.cpp)

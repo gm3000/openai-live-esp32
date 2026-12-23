@@ -16,11 +16,20 @@ struct Countdown {
     unsigned total = 0;
 
     Display current(int64_t now) {
+#ifdef STACKCHAN_MOON13
+        if (!total) return {Idle,0,0};
+        const auto left = deadline ? deadline-now : remaining;
+        const auto seconds = sc_seconds(left < -5000 ? -5000 : int(left));
+        if (seconds < 0) { deadline=total=0; return {Idle,0,0}; }
+        if (!seconds) return {Finished,0,total};
+        return {deadline ? Running : Paused, unsigned(seconds),total};
+#else
         if (deadline && now >= deadline + 5000) deadline = total = 0;
         if (!total) return {Idle,0,0};
         const auto left = deadline ? deadline-now : remaining;
         if (left <= 0) return {Finished,0,total};
         return {deadline ? Running : Paused, unsigned((left+999)/1000),total};
+#endif
     }
     Display read(int64_t now) {
         std::lock_guard<std::mutex> guard(lock);

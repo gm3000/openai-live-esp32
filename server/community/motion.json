@@ -1,0 +1,102 @@
+{
+  "Motion": {
+    "dance_end": [
+      { "x": 0, "y": 85, "duration_ms": 3000}
+    ],
+    "infinite_loop": [
+      { "x": 0,  "y": 85,  "duration_ms": 800 },
+      { "x": 25, "y": 60, "duration_ms": 800 },
+      { "x": 50, "y": 85, "duration_ms": 800 },
+      { "x": 25, "y": 35, "duration_ms": 800 },
+      { "x": 0,  "y": 85, "duration_ms": 800 },
+      { "x": -25, "y": 60, "duration_ms": 800 },
+      { "x": -50, "y": 85, "duration_ms": 800 },
+      { "x": -25,  "y": 35,  "duration_ms": 800 }
+    ],
+    "reverse_infinite_loop": [
+      { "x": 0,  "y": 85,  "duration_ms": 800 },
+      { "x": -25, "y": 35, "duration_ms": 800 },
+      { "x": -50, "y": 85, "duration_ms": 800 },
+      { "x": -25,  "y": 60,  "duration_ms": 800 },
+      { "x": 0,  "y": 85, "duration_ms": 800 },
+      { "x": 25, "y": 35, "duration_ms": 800 },
+      { "x": 50, "y": 85, "duration_ms": 800 },
+      { "x": 25, "y": 60, "duration_ms": 800 }
+    ],
+
+    "v": [
+      { "x": 0,   "y": 85,  "duration_ms": 1000 },
+      { "x": 50,  "y": 60, "duration_ms": 1000 },
+      { "x": 0,   "y": 85,  "duration_ms": 1000 },
+      { "x": -50, "y": 60, "duration_ms": 1000 }
+    ],
+    "reverse_v": [
+      { "x": 0,   "y": 60, "duration_ms": 1000 },
+       { "x": -50,  "y": 85, "duration_ms": 1000 },
+       { "x": 0,   "y": 60, "duration_ms": 1000 },
+       { "x": 50, "y": 85, "duration_ms": 1000 }
+    ],
+    "turnCW": [
+      { "y": 85, "speed": 500, "is_cw": true, "millis_for_move": 1000 }
+    ],
+    "turnCCW": [
+      { "y": 85, "speed": 500, "is_cw": false, "millis_for_move": 1000 }
+    ],
+    "wave_turnCW": [
+      { "y": 90, "speed": 250, "is_cw": true, "millis_for_move": 1000 },
+      { "y": 60, "speed": 250, "is_cw": true, "millis_for_move": 1000 },
+      { "y": 35, "speed": 250, "is_cw": true, "millis_for_move": 1000 },
+      { "y": 60, "speed": 250, "is_cw": true, "millis_for_move": 1000 }
+    ],
+    "wave_turnCCW": [
+      { "y": 90, "speed": 250, "is_cw": false, "millis_for_move": 1000 },
+      { "y": 60, "speed": 250, "is_cw": false, "millis_for_move": 1000 },
+      { "y": 35, "speed": 250, "is_cw": false, "millis_for_move": 1000 },
+      { "y": 60, "speed": 250, "is_cw": false, "millis_for_move": 1000 }
+    ],
+    "shakehead_10": [
+      { "x": 0,   "y": 85, "duration_ms": 500 },
+      { "x": 10,  "y": 85, "duration_ms": 500 },
+      { "x": 0,  "y": 85, "duration_ms": 500 },
+      { "x": -10, "y": 85, "duration_ms": 500 }
+    ],
+    "shakehead_20": [
+      { "x": 0,   "y": 85, "duration_ms": 500 },
+      { "x": 20,  "y": 85, "duration_ms": 500 },
+      { "x": 0,  "y": 85, "duration_ms": 500 },
+      { "x": -20, "y": 85, "duration_ms": 500 }
+    ],
+    "shakehead_30": [
+      { "x": 0,   "y": 85, "duration_ms": 500 },
+      { "x": 30,  "y": 85, "duration_ms": 500 },
+      { "x": 0,  "y": 85, "duration_ms": 500 },
+      { "x": -30, "y": 85, "duration_ms": 500 }
+    ],
+    "shakehead_50": [
+      { "x": 0,   "y": 35, "duration_ms": 500 },
+      { "x": 50,  "y": 35, "duration_ms": 500 },
+      { "x": 0,  "y": 35, "duration_ms": 500 },
+      { "x": -50, "y": 35, "duration_ms": 500 }
+    ],
+    "left_nod": [
+      { "x": 50,   "y": 45, "duration_ms": 500 },
+      { "x": 50,  "y": 70, "duration_ms": 500 },
+      { "x": 50,  "y": 45, "duration_ms": 500 },
+      { "x": 0,  "y": 45, "duration_ms": 500 }
+    ],
+    "right_nod": [
+      { "x": -50,   "y": 45, "duration_ms": 500 },
+      { "x": -50,  "y": 70, "duration_ms": 500 },
+      { "x": -50,  "y": 45, "duration_ms": 500 },
+      { "x": 0,  "y": 45, "duration_ms": 500 }
+    ],
+    "intro": [
+      { "x": 0, "y": 35, "duration_ms": 1000 },
+      { "x": 0, "y": 85, "duration_ms": 1000 }
+    ],
+    "intro_short": [
+      { "x": 0, "y": 35, "duration_ms": 500 },
+      { "x": 0, "y": 85, "duration_ms": 500 }
+    ]
+ }
+}

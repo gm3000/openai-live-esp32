@@ -5,6 +5,8 @@
 #include "VolumeTool.hpp"
 #include "client_tools.hpp"
 #include <cassert>
+#include "SoundFocus.hpp"
+#include "GccPhat.hpp"
 
 using namespace stackchan;
 using namespace stackchan::face;
@@ -45,16 +47,32 @@ static void volume_tests() {
     assert(restart.open(70) == 76);
 
     std::string wire, tools = "[";
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < LIVE_MAX_FUNCTION_TOOLS; ++i) {
         if (i) tools += ",";
         tools += R"({"type":"function","name":"tool)" + std::to_string(i) + R"(","parameters":{}})";
-        if (i == 8) assert(live_tools::configure((tools + "]").c_str(), true, wire));
+        if (i == LIVE_MAX_FUNCTION_TOOLS - 2) assert(live_tools::configure((tools + "]").c_str(), true, wire));
     }
     assert(!live_tools::configure((tools + "]").c_str(), true, wire));
 }
 
 static void behavior_tests() {
     constexpr int low[]={20,20},high[]={1000,1000};
+    static_assert(behavior::slots==26);
+    assert(behavior::tempo(6000,3450,5)==10 && behavior::tempo(4000,2000,4)==0);
+    for (int d=-72;d<=72;++d) {
+        const unsigned ms=behavior::curve_ms(d,0);
+        assert(ms>=stackchan::duration_ms(d,0));
+        for (bool vertical : {false,true}) {
+            int prev=435;
+            for (unsigned t=0;t<=ms;++t) {
+                int val=behavior::curve(435,435+d,t,ms,vertical);
+                assert((val-prev)*d>=0 && std::abs(val-435)<=std::abs(d));
+                prev=val;
+            }
+            assert(prev==435+d);
+        }
+    }
+    assert(behavior::curve(0,20,200,400,true)>behavior::curve(0,20,200,400,false));
     std::string answer=R"({"beats":{)";
     for (auto name:behavior::names) {
         if(answer.back()!='{') answer+=',';
@@ -104,7 +122,391 @@ static void behavior_tests() {
     assert(rhythm.update(6200,2,3,0,"等一下。"));
 }
 
+static void microphone_tests() {
+    using namespace alpha_mic;
+    int16_t pcm[frames*2]{};
+    assert(!measure(pcm).valid);
+    uint32_t seed=28;
+    int16_t data[frames+2*radius]{};
+    for(auto &v:data) {
+        seed=1664525u*seed+1013904223u;
+        v=int(seed>>20)-2048;
+    }
+    int16_t tdm[4*frames]{};
+    for(int i=0;i<frames;++i) {
+        tdm[4*i]=data[i+radius];
+        tdm[4*i+2]=data[i+radius-3];
+        tdm[4*i+3]=data[i+radius+2];
+    }
+    assert(!measure(tdm,4,1).valid && !measure(tdm,4,4).valid);
+    assert(measure(tdm,4,2).valid && std::abs(measure(tdm,4,2).lag-3)<.05f);
+    assert(measure(tdm,4,3).valid && std::abs(measure(tdm,4,3).lag+2)<.05f);
+    Window w;
+    for(int lag=-radius;lag<=radius;++lag) {
+        for(int i=0;i<frames;++i) {
+            pcm[2*i]=data[i+radius];
+            pcm[2*i+1]=200-3*data[i+radius-lag];
+        }
+        auto result=measure(pcm);
+        assert(result.valid==(std::abs(lag)<radius));
+        assert(result.corr<-.99f && std::abs(result.lag-lag)<.05f);
+        w.add(result,32);
+    }
+    assert(w.valid==11 && std::abs(w.median())<.05f);
+    for(int i=0;i<frames;++i) pcm[2*i+1]=pcm[2*i];
+    assert(!measure(pcm).valid && measure(pcm).equal==frames);
+    for(int i=0;i<frames;++i) pcm[2*i+1]=0;
+    assert(!measure(pcm).valid);
+    for(int i=0;i<frames;++i) pcm[2*i+1]=pcm[2*i]<0?-32768:32767;
+    assert(!measure(pcm).valid && measure(pcm).clipped[1]==frames);
+}
+
+static void gcc_tests() {
+    using namespace alpha_mic;
+    GccPhat gcc;
+    int16_t stereo[2*frames]{},tdm[4*frames]{};
+    assert(!gcc.analyze(stereo).valid && !gcc.analyze(nullptr).valid);
+    // Broadband fractional delays with gain mismatch, DC and a reflection
+    // arriving at a different angle. No microphone recordings are used.
+    auto signal=[](double t) {
+        double total=0;
+        for (int k=9;k<=122;k+=3)
+            total+=260*std::sin(.012271846303*k*t+.37*k*k);
+        return total;
+    };
+    for (double lag:{-1.8,-.51,-.12,.28,1.7}) {
+        for (int i=0;i<frames;++i) {
+            stereo[2*i]=tdm[4*i]=int16_t(signal(i)+.38*signal(i-34)+50);
+            stereo[2*i+1]=tdm[4*i+2]=int16_t(.76*(signal(i-lag)+.38*signal(i-32))-150);
+        }
+        auto a=gcc.analyze(stereo),b=gcc.analyze(tdm,4);
+        assert(a.valid && b.valid && std::abs(a.lag-lag)<.1 && a.lag==b.lag);
+        Focus focus;
+        int result=0;
+        for(unsigned i=0;i<75;++i) result=focus.feed(i*20,a);
+        assert(result==(lag<-.3 ? 3 : lag>0 ? -3 : 0));
+    }
+    stereo[2]=32767;
+    assert(!gcc.analyze(stereo).valid);
+    for (int i=0;i<frames;++i) {
+        stereo[2*i]=int16_t(1000*std::sin(i*.23));
+        stereo[2*i+1]=int16_t(1000*std::sin(i*.23+.1));
+    }
+    assert(!gcc.analyze(stereo).valid);
+    Center center;
+    float bias=default_center;
+    assert(!center.estimate(bias));
+    for (float v:{-.18f,-.17f,-.16f,-.17f,-.17f,1.2f}) center.add(v);
+    assert(center.estimate(bias) && std::abs(bias+.17f)<.001f);
+    for (float v:{-.9f,-.8f,.8f,.9f}) center.add(v);
+    assert(!center.estimate(bias) && std::abs(bias+.17f)<.001f);
+    // Captured half-second medians, rounded to 0.001 sample. No audio.
+    Center first,second,mirror;
+    for (float v:{-.169f,-.062f,.045f,.166f,.236f,.269f,.403f}) first.add(v);
+    for (float v:{-.108f,-.080f,-.072f,.008f,.152f,.506f,.587f}) {
+        second.add(v);
+        mirror.add(-v);
+    }
+    assert(!first.estimate(bias) && first.kept==7 && std::abs(bias+.17f)<.001f);
+    assert(second.estimate(bias) && second.kept==5 && std::abs(bias+.020f)<.001f);
+    assert(mirror.estimate(bias) && mirror.kept==5 && std::abs(bias-.020f)<.001f);
+    Center skew;
+    for (int i=0;i<8;++i) skew.add(.31f);
+    assert(!skew.estimate(bias) && std::abs(bias-.020f)<.001f);
+    Look eye;
+    assert(eye.update(0xffffff00u,-3,true)==-1);
+    assert(eye.update(1243,0,true)==-1 && eye.update(1244,0,true)==0);
+    assert(eye.update(2000,2,true)==1 && eye.update(2050,0,false)==0);
+    assert(!eye.update(2100,0,true));
+}
+
+static void reversal_tests() {
+    using namespace alpha_mic;
+    for (int side : {-1,1}) {
+        DirectionLock lock;
+        Look look;
+        // Replay the observed right/left/right event spacing and its mirror.
+        // Even assuming every opposing frame is unanimous, 300 ms is too short.
+        for (uint32_t t=0;t<=4800;t+=20) {
+            int vote=t<=280 || (t>=3220 && t<3600) ? side :
+                     t>=820 && t<=1120 ? -side : 0;
+            int level=lock.update(t,vote,10,10)*2;
+            int shown=look.update(t,level,true);
+            assert(shown!=-side);
+            if (t<=1500 || t>=3220) assert(shown==side);
+            if (t==2000) assert(!shown);
+        }
+        assert(!look.update(5100,0,true));
+        lock={};
+        assert(lock.update(0,side,7,10)==side);
+        for (unsigned t=20;t<=500;t+=20) assert(!lock.update(t,-side,7,10));
+        for (unsigned t=520;t<920;t+=20) assert(!lock.update(t,-side,9,10));
+        assert(lock.update(920,-side,9,10)==-side && lock.switched);
+        assert(!lock.update(940,side,10,10));
+        for (unsigned t=1100;t<1500;t+=20) assert(!lock.update(t,side,10,10));
+        assert(lock.update(1500,side,10,10)==side);
+        assert(lock.update(3000,-side,7,10)==-side && !lock.switched);
+        lock={};
+        uint32_t start=0xffffff80u;
+        assert(lock.update(start,side,9,10)==side);
+        for (unsigned i=1;i<=6;++i) assert(!lock.update(start+i*80,-side,9,10));
+        assert(!lock.update(start+520,-side,9,10));
+        assert(lock.update(start+540,-side,9,10)==-side);
+    }
+}
+
+static void sound_step_tests() {
+    using namespace alpha_mic;
+    for (int side:{-1,1}) {
+        SoundFocus f;
+        uint32_t now=0xfffff900u;
+        Sample s{};
+        s.rms[0]=s.rms[1]=300;
+        s.corr=.78f;
+        const float lag=side<0 ? .285f : -.254f;
+        auto feed=[&](float value,bool valid=true) {
+            now+=20;
+            assert(f.ready(now));
+            s.valid=valid;
+            s.lag=value;
+            f.publish(now,s,600);
+            return f.direction(now);
+        };
+        f.allow(true);
+        for(int i=0;i<100;++i) assert(std::abs(feed(lag))<=2);
+        assert(f.stable_frames>0);
+        f.allow(true,true);
+        assert(!f.direction(now));
+        // Start counting at the first accepted eye vote (frame 15).
+        for(int i=1;i<65;++i) assert(std::abs(feed(lag))<=2);
+        assert(feed(lag)==side*3);
+        assert(std::abs(feed(-lag))<=2);
+        for(int i=0;i<20;++i) feed(0,false);
+        assert(!f.direction(now));
+        for(int i=0;i<40;++i) assert(std::abs(feed(lag))<=2);
+        f.allow(false);
+        assert(!f.direction(now));
+        f.allow(true,true);
+        // Intermittent speech still provides 25 matching frames per second.
+        for(int i=0;i<80;++i) feed(lag,i%2==0);
+        assert(f.direction(now)==side*3);
+        f.allow(true,false);
+        assert(!f.direction(now));
+        f.allow(true,true);
+        for(int i=0;i<100;++i) assert(std::abs(feed(i%2 ? lag : -lag))<=2);
+        f.allow(false);
+        f.allow(true,true);
+        f.center=side*.22f;
+        for(int i=0;i<100;++i) assert(std::abs(feed(-side*.02f))<=2);
+        SoundStep step;
+        for(unsigned i=0;i<60;++i) {
+            // Plenty of votes but clustered into only three of five blocks.
+            bool match=i%50<30;
+            assert(!step.update(i*20,match ? side : 0,match ? side : 0,false));
+        }
+        step={};
+        for(unsigned i=0;i<70;++i)
+            assert(!step.update(i*20,side,side,i==39));
+    }
+}
+
+static void sound_focus_tests() {
+    using namespace alpha_mic;
+    Sample s{};
+    s.valid=true;
+    s.corr=.8f;
+    s.rms[0]=s.rms[1]=350;
+    SoundFocus f;
+    uint32_t now=0x1fff00;
+    assert(!f.ready(now));
+    f.allow(true);
+    auto run=[&](float lag,int count=10) {
+        s.lag=lag;
+        for (int i=0;i<count;++i) {
+            now+=20;
+            assert(f.ready(now));
+            f.publish(now,s,500);
+        }
+        return f.direction(now);
+    };
+    assert(!run(-.135f,30)); // center, including a packed timestamp wrap
+    assert(f.center==0.f);
+    assert(!run(.28f) && run(.27f)==-2 && run(.26f)==-2);
+    for (int sign:{-1,1}) {
+        auto classify=[&](float lag,float bias) {
+            Focus focus;
+            Sample sample=s;
+            sample.lag=lag*sign;
+            int result=0;
+            for (int i=0;i<30;++i) result=focus.feed(i*20,sample,bias*sign);
+            return result;
+        };
+        assert(classify(.008f,-.02f)==0);
+        assert(classify(.285f,-.02f)==-2*sign);
+        assert(classify(-.254f,-.02f)==2*sign);
+        assert(classify(.359f,0)==-2*sign);
+        assert(classify(.4f,.20f)==-2*sign);
+        assert(classify(.4f,.05f)==-2*sign);
+    }
+    assert(!f.direction(now+101));
+    assert(std::abs(run(-.52f))<=2 && run(-.50f)==0 && run(-.51f)==0);
+    assert(f.suppressed>0 && f.switches==0);
+    assert(run(-.51f)==2 && f.switches==1);
+    assert(recent_empty(1950,1000) && !recent_empty(2100,1000) && !recent_empty(50,0));
+    Focus sparse;
+    int result=0;
+    for(unsigned i=0;i<60;++i) {
+        Sample v=s;
+        v.valid=i%3==0;
+        result=sparse.feed(i*20,v);
+        assert(std::abs(result)<=2);
+    }
+    assert(result==2);
+    for(unsigned i=60;i<80;++i) result=sparse.feed(i*20,Sample{});
+    assert(!result);
+    int16_t speaker[]={0,0,-110};
+    f.playback(now,speaker,3);
+    assert(!f.direction(now) && !f.ready(now+499));
+    now+=500;
+    assert(!run(.4f) && run(.4f)==-2);
+    f.allow(false);
+    f.allow(true);
+    assert(!f.direction(now) && !run(.4f));
+    now+=100;
+    assert(!run(.4f));
+    s.rms[0]=s.rms[1]=48;
+    assert(!run(-.8f,30));
+    s.rms[0]=s.rms[1]=300;
+    s.corr=-.8f;
+    assert(!run(-.8f,30));
+    s.corr=.8f;
+    assert(!run(4,30));
+    for(int i=0;i<30;++i) assert(!run(i%2 ? .8f : -.8f,1));
+    assert(can_seek(10000,-3,9700,2000,true,false,false));
+    assert(can_seek(10000,3,9700,0,true,false,false));
+    assert(!can_seek(10000,2,9700,0,true,false,false));
+    assert(!can_seek(10000,3,9700,2100,true,false,false));
+    assert(!can_seek(10000,3,8400,0,true,false,false));
+    assert(!can_seek(10000,3,0,0,true,false,false));
+    assert(!can_seek(10000,3,9700,0,false,false,false));
+    assert(!can_seek(10000,3,9700,0,true,true,false));
+    assert(!can_seek(10000,3,9700,0,true,false,true));
+}
+
+#include "Stage.hpp"
+static void stage_tests() {
+    stage::Player p;
+    stage::Scene s;
+    assert(!stage::parse(R"({"op":"progress","title":"a","text":"","value":101})",s));
+    assert(!stage::parse(R"({"op":"story","title":"Happy,Bad","text":"none","value":4})",s));
+    assert(!stage::parse(R"({"op":"story","title":"Happy,Sad","text":"turn","value":4})",s));
+    assert(stage::parse(R"({"op":"story","title":"Happy, Curious,Surprise,Happy","text":"sway","value":4})",s));
+    assert(p.submit(s,0,false));
+    assert(p.tick(500,true,true,false,false,false,true)<0);
+    assert(p.tick(600,true,true,false,true,false,true)==int(Mood::Happy));
+    assert(!stage::ticket.load());
+    for (int t=700;t<=1600;t+=100) p.tick(t,true,true,false,true,false,true);
+    assert(p.tick(1700,true,true,false,false,false,true)==int(Mood::Curious));
+    assert(p.tick(1800,true,true,true,true,false,true)<0);
+    assert(p.scene.kind==stage::Face);
+    assert(p.submit(s,2000,true));
+    p.tick(2050,true,true,false,true,false,true);
+    auto ticket=stage::ticket.exchange(0);
+    assert(ticket && (ticket&255)==behavior::index("sway")+1);
+    p.tick(2100,true,true,false,true,false,true);
+    assert(!stage::ticket.load());
+    p.tick(2150,true,true,false,true,true,true);
+    assert((ticket>>8)!=stage::epoch.load() && p.scene.kind==stage::Face);
+    assert(stage::parse(R"({"op":"math","title":"7+8","text":"","value":0})",s));
+    assert(p.submit(s,3000,true));
+    assert(p.tick(3200,true,true,true,false,false,true)<0 && p.scene.panel());
+    assert(stage::parse(R"({"op":"answer","title":"","text":"","value":15})",s));
+    assert(p.submit(s,3300,true) && p.game.points==1 && !p.submit(s,3400,true));
+    p.tick(8299,true,true,false,false,false,false);
+    assert(p.scene.panel());
+    p.tick(8300,true,true,false,false,false,false);
+    assert(!p.scene.panel() && p.game.points==1 && p.game.rounds==1);
+    p.tick(8500,false,false,false,false,false,false);
+    assert(!p.game.points && !p.scene.panel());
+    assert(stage::parse(R"({"op":"card","title":"小苹果","text":"你好","value":0})",s));
+    assert(p.submit(s,4000,false));
+    p.tick(49000,true,true,false,false,false,false);
+    assert(!p.scene.panel());
+    assert(stage::parse(R"({"op":"guess","title":"","text":"","value":0})",s));
+    assert(p.submit(s,50000,false,41));
+    assert(stage::parse(R"({"op":"try","title":"","text":"","value":41})",s));
+    assert(p.submit(s,51000,false) && p.game.guessing && !strcmp(p.scene.title,"小了"));
+    assert(p.panel_ms()==45000);
+    s.value=42;
+    assert(p.submit(s,52000,false) && !p.game.guessing && !p.submit(s,53000,false));
+    assert(p.panel_ms()==5000);
+    for (auto kind:{stage::Number,stage::Card,stage::Score,stage::Progress,stage::Choices,stage::Quiz}) {
+        s={};
+        s.kind=kind;
+        s.value=100;
+        constexpr uint32_t start=0xffffff00u;
+        assert(p.submit(s,start,false));
+        const auto duration=(kind==stage::Choices || kind==stage::Quiz)?45000u:5000u;
+        p.tick(start+duration-1,true,true,false,false,false,false);
+        assert(p.scene.panel());
+        p.tick(start+duration,true,true,false,false,false,false);
+        assert(p.scene.kind==stage::Face);
+    }
+    assert(stage::parse(R"({"op":"math","title":"7+8","text":"","value":0})",s));
+    assert(p.submit(s,0,false) && p.panel_ms()==45000);
+    p.dismiss_panel("tap");
+    assert(!p.game.waiting && !p.scene.panel());
+    s.kind=stage::Progress;
+    s.value=99;
+    assert(p.submit(s,0,false) && p.panel_ms()==45000);
+    p.dismiss_panel("standby");
+    assert(!p.scene.panel());
+    // Replay sparse speech with a six-second silent interval, then resume.
+    assert(stage::parse(R"({"op":"story","title":"Curious,Surprise,Happy","text":"none","value":15})",s));
+    assert(p.submit(s,0,false));
+    for (unsigned t=0;t<=4200;t+=33)
+        p.tick(t,true,true,false,true,false,false);
+    assert(p.tick(6500,true,true,false,false,false,false)<0);
+    assert(p.scene.kind==stage::Story);
+    bool surprise=false, happy=false;
+    for (unsigned t=10200;t<18000;t+=33) {
+        auto mood=p.tick(t,true,true,false,true,false,false);
+        surprise |= mood==int(Mood::Surprise);
+        happy |= mood==int(Mood::Happy);
+    }
+    assert(surprise && happy);
+    assert(p.tick(18000,true,true,true,false,false,false)<0 && p.scene.kind==stage::Face);
+    assert(!stage::parse(R"({"op":"story","title":"Curious,Happy","text":"hello,sway","value":8})",s));
+    assert(stage::parse(R"({"op":"story","title":"Curious,Happy","text":"hello,sway","value":16})",s));
+    assert(p.submit(s,0,true));
+    p.tick(50,true,true,false,true,false,true);
+    assert(stage::ticket.exchange(0));
+    p.tick(2000,true,true,false,false,false,true);
+    assert(p.paused && p.scene.later==behavior::slots);
+    for (int t=3000;t<=16000;t+=100) p.tick(t,true,true,false,true,false,true);
+    assert(!stage::ticket.load() && p.phase==1);
+    p.tick(25000,true,true,false,true,false,true);
+    assert(p.scene.kind==stage::Face && !strcmp(p.ended,"silence"));
+    for (bool keep:{false,true}) {
+        assert(p.submit(s,60000,true));
+        p.tick(60000,true,true,false,true,false,true);
+        assert((stage::ticket.exchange(0)&255)==behavior::index("hello")+1);
+        for (int t=60100;t<=72000;t+=100)
+            p.tick(t,true,true,false,true,false,keep || t!=63000);
+        auto second=stage::ticket.exchange(0);
+        if (keep) assert((second&255)==behavior::index("sway")+1);
+        else assert(!second);
+        assert(p.tick(74000,true,true,false,false,false,true)<0);
+    }
+}
+
 int main() {
+  stage_tests();
+    gcc_tests();
+    reversal_tests();
+    sound_step_tests();
+    sound_focus_tests();
+    microphone_tests();
     behavior_tests();
     volume_tests();
     constexpr int low[] = {20, 20}, high[] = {1000, 1000};

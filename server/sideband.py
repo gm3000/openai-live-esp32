@@ -61,6 +61,7 @@ class Budget:
         self.limit = keyframes.Limit()
         self.alpha_view = False
         self.alpha_behavior = False
+        self.listener = None
         self.demand_only = demand_only
         self.clock = clock
         self.contextual = contextual
@@ -75,6 +76,8 @@ class Budget:
 
     def report_switches(self, values):
         # The same paired call can alternate between metrics and camera sockets.
+        if self.listener:
+            self.listener.heartbeat(time.monotonic(), values)
         tracking, actions = values.get("tracking"), values.get("actions")
         if getattr(self, 'alpha_vision', False):
             if (tracking == 1 and values.get('peer') and not values.get('standby')
@@ -431,6 +434,9 @@ class Observer:
                 calls.reset()
 
     def _pump(self, ws, calls):
+        listener = getattr(self.budget, 'listener', None)
+        if listener:
+            listener.reset()
         journal = tool_receipts.Turn()
         pending = {}
         last_clock = last_switches = None
@@ -739,6 +745,14 @@ class Observer:
             event = json.loads(raw)
             kind = event.get('type')
             journal.event(event, time.monotonic())
+            if listener:
+                notes = listener.event(time.monotonic(), event,
+                    blocked=paused or backend_busy or self.frames.active or self.frames.requested
+                    or self.stop.is_set() or bool(visual_sent))
+                if notes and not self.stop.is_set():
+                    for command in notes:
+                        ws.send(command)
+                    print('Semantic check', listener.count, flush=True)
             if kind in ('session.delegation.created','response.event','session.paused','session.resumed','error'):
                 switch_check = None
             if kind == 'session.delegation.created':
