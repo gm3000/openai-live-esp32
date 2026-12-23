@@ -23,11 +23,21 @@ progress{accent-color:#65ebc0;width:78%}#details{font-size:13px;font-variant-num
 #actions{display:flex;gap:6px;width:100%;justify-content:center}
 #actions button{border-radius:17px;min-width:0;width:96px;min-height:39px;margin:0;padding:4px 0;font-size:clamp(19px,6vw,23px)}
 #screen progress{height:7px;width:96%}
+#trend{image-rendering:pixelated}
+#settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:14px}
+form{display:grid;gap:12px;padding:18px;background:white;border-radius:18px}
+form h3,form p{margin:0}form p{font-size:14px}form input{font:inherit;accent-color:#11735d}
+form input[type=number],form input[type=time]{max-width:120px;border:1px solid #c8d6cf;padding:6px;border-radius:8px}
+form button{background:#11644f;color:white;margin:0}form button:hover{background:#164538}
+form output{min-height:1.4em;font-size:14px;color:#17604c}
 </style>
-<main><a href="/">← 机器人控制台</a><h1>应用预览</h1>
-<p>使用独立的模拟终端，清单只显示示例。预览不打开麦克风，也不会控制机器人。</p>
-<section><div id="screen"><b></b><strong></strong><progress max="100" hidden></progress><div id="actions"></div></div>
-<article><small>320 × 240　/　布局示意</small><h2>选择应用</h2><div id="launch"></div><p id="details"></p></article></section></main>
+<main><a href="/">← 机器人控制台</a><h1>应用中心</h1>
+<p>使用独立的模拟终端，清单只显示示例，插件使用默认设置。预览不打开麦克风，也不会控制机器人。</p>
+<section><div id="screen"><canvas id="trend" width="192" height="32" hidden></canvas><b></b><strong></strong><progress max="100" hidden></progress><div id="actions"></div></div>
+<article><small>320 × 240　/　布局示意</small><h2>选择应用</h2><div id="launch"></div><p id="details"></p></article></section>
+<h2>家庭应用设置</h2>
+<p>这里的设置会影响真机和手机。保存后菜单立即生效，语音工具在下次通话中更新。共享会切换到独立的家庭记录，不合并原有个人记录。关闭共享可切回。</p>
+<div id="settings"></div></main>
 <script>
 const $=s=>document.querySelector(s)
 const page=Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('')
@@ -52,7 +62,25 @@ function tick(){
  const s=state.mode==='up'?Math.floor(ms/1000):Math.ceil(ms/1000)
  $('strong').textContent=[s/3600,s/60%60,s%60].map(x=>String(Math.floor(x)).padStart(2,'0')).join(':')+'.'+(state.mode==='up'?Math.floor(ms/100)%10:0)
 }
+function graphic(v){
+  const canvas=document.querySelector('#trend')
+  canvas.hidden=!v.image?.length&&!v.bars?.length
+  if(canvas.hidden)return
+  const ctx=canvas.getContext('2d')
+  ctx.clearRect(0,0,192,32)
+  ctx.fillStyle='#ffcb66'
+  const base=v.bars?0:80
+  for(const [y,row] of (v.image||[]).entries())
+    for(let x=0;x<16;x++)if(row&(32768>>x))ctx.fillRect(base+x*2,y*2,2,2)
+  const peak=Math.max(1,...(v.bars||[]))
+  for(const [i,n] of (v.bars||[]).entries()){
+    const h=2+Math.round(n*30/peak)
+    ctx.fillStyle=i===6?'#ffcb66':'#63edc6'
+    ctx.fillRect(54+i*20,32-h,14,h)
+  }
+}
 function show(v){
+ graphic(v)
  state=v;at=performance.now()
  $('b').textContent=v.title||'小苹果'
  $('strong').classList.toggle('clock',!!v.mode)
@@ -77,5 +105,55 @@ async function send(req){
  $('#details').textContent=(v.result.startsWith('error')?'请先结束当前操作':'已更新')+' · 第 '+v.rev+' 版 · '+Math.round(performance.now()-start)+' ms'
  }catch{$('#details').textContent='连接中断，请刷新重试'}
 }
+setInterval(()=>{
+ if(!document.hidden&&!state?.title)send({op:'sync'})
+},15000)
 setInterval(tick,100);send({op:'menu'})
+const notes={
+ ui_focus:'完成一次专注记一次，提前取消不计入。计时期间挂断仍继续。',
+ ui_habit:'每天一次。重复点击不多记，支持撤销今天的打卡。',
+ ui_stars:'口算答对一题加一分。图表显示最近七天，金色为今天。',
+ ui_remind:'每天定时仅在实体机应用中静默显示，按北京时间。清空时间可关闭。关闭应用会取消未触发提醒。'
+}
+function renderForm(c){
+ const form=document.createElement('form')
+ const title=document.createElement('h3')
+ title.textContent=c.label
+ const p=document.createElement('p')
+ p.textContent=notes[c.name]||'本地插件'
+ form.append(title,p)
+ function control(key,name,type){
+   const label=document.createElement('label')
+   const input=document.createElement('input')
+   input.name=key;input.type=type
+   if(type==='checkbox')input.checked=c[key]
+   else input.value=c[key]
+   if(type==='number'){input.min=1;input.max=99;input.required=true}
+   label.append(name+' ',input)
+   form.append(label)
+ }
+ control('enabled','启用','checkbox')
+ if(c.shareable)control('shared','家庭共享','checkbox')
+ if(c.minutes)control('minutes','默认分钟数','number')
+ if(c.name==='ui_remind')control('daily','每天提醒','time')
+ const button=document.createElement('button'),out=document.createElement('output')
+ button.textContent='保存设置';form.append(button,out)
+ form.onsubmit=async e=>{
+   e.preventDefault();button.disabled=true
+   const {label,shareable,...body}=c
+   for(const el of form.querySelectorAll('input')){
+     body[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?el.valueAsNumber:el.value
+   }
+   try{
+     const r=await fetch('/apps/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+     if(r.status===409){out.textContent='设置已变化，请刷新后再试';return}
+     if(!r.ok)throw Error()
+     c=(await r.json()).find(x=>x.name===body.name)
+     out.textContent='已保存'
+   }catch{out.textContent='保存失败，请检查连接'}
+   finally{button.disabled=false}
+ }
+ $('#settings').append(form)
+}
+fetch('/apps/config').then(r=>r.json()).then(items=>items.forEach(renderForm)).catch(()=>$('#settings').textContent='无法读取设置')
 </script></html>

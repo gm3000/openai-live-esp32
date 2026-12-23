@@ -12,6 +12,6 @@ if [[ $(remote 'if test -s leaf.pem; then echo present; else echo new; fi') = ne
   remote 'if ! test -s leaf.key; then openssl genrsa -out leaf.key 2048; fi; openssl req -new -sha256 -key leaf.key -subj /CN=192.168.0.120' |
     python3 mobile_cert.py "$cert" | remote 'cat >leaf.new; openssl x509 -in leaf.new -noout -subject -enddate; mv leaf.new leaf.pem'
 fi
-files=(ui_apps.py mobile_relay.py mobile_server.py mobile_install.py broker.py stage.py metrics.py tool_receipts.py robot.py host.py home_tools.py alpha_agent.json mobile/dist)
-COPYFILE_DISABLE=1 tar -cf - "${files[@]}" | remote 'tar -xf -; test -e .venv || ln -s ../stackchan-host/v100a1200/.venv .venv; .venv/bin/python mobile_install.py'
+files=(apps16 ui_apps.py mobile_relay.py mobile_server.py mobile_install.py broker.py stage.py metrics.py tool_receipts.py robot.py host.py home_tools.py alpha_agent.json mobile/dist)
+COPYFILE_DISABLE=1 tar --exclude=__pycache__ -cf - "${files[@]}" | remote 'tar -xf -; test -e .venv || ln -s ../stackchan-host/v100a1200/.venv .venv; .venv/bin/python mobile_install.py'
 openssl x509 -in "$cert" -inform DER -noout -fingerprint -sha256

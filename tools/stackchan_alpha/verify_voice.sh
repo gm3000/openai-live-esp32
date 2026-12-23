@@ -7,10 +7,10 @@ cd "$previous"
 test "$(stat -f %z factory.bin)" = 16777216
 shasum -a 256 -c factory.sha256
 case ${1:-voice} in
-  voice) cd "$A/voice"; version=15.8.1-cpp; symbols=build/alpha.symbols ;;
+  voice) cd "$A/voice"; version=16.9.1-cpp; symbols=build/alpha.symbols ;;
   moon13-voice|moon13-voice.*)
     [[ "$1" =~ ^moon13-voice(\.[a-zA-Z0-9]+)?$ ]] || exit 1
-    cd "$A/$1"; version=15.8.1; symbols=build/probe.symbols
+    cd "$A/$1"; version=16.9.1; symbols=build/probe.symbols
     for fn in math compare points seconds second strength state beat cue panel_ms probe host_check; do
         grep -q " T sc_${fn}$" "$symbols"
     done ;;
@@ -39,9 +39,20 @@ for symbol in stackchan_zh sc_label sc_digits sc_happy esp_video_init esp_video_
 done
 grep -q '_ZN9stackchan12execute_tool' "$symbols"
 grep -q '_ZN9stackchan8tracking4move' "$symbols"
+# Full 4 bpp label bitmaps require more than 20 bits of address space.
+grep -qx 'CONFIG_LV_FONT_FMT_TXT_LARGE=y' sdkconfig
 app=build/stack-chan.bin
 python3 - "$app" "$schema_path" "$version" <<'PY_END'
-import json, pathlib, sys
+import json, pathlib, re, sys
+def glyphs(name):
+    font = (pathlib.Path("build/esp-idf/main/apps") / (name + ".c")).read_text()
+    return {chr(int(code, 16)) for code in re.findall(r"/\* U\+([0-9A-Fa-f]+)", font)}
+labels = glyphs("sc_label")
+if len(labels) < 6000 or labels != glyphs("sc_happy"):
+    raise SystemExit("Label and body font repertoires must match")
+if set("番茄钟打卡休息提醒学习积分近七天练一题知道了") - labels:
+    raise SystemExit("Missing application label glyphs")
+print("matching cartoon glyphs per size:", len(labels))
 schema = json.loads(pathlib.Path(sys.argv[2]).read_text())
 extra = json.loads(pathlib.Path(sys.argv[2]).with_name("alpha_agent.json").read_text())
 del next(tool for tool in schema if tool['name']=='set_expression')['description']

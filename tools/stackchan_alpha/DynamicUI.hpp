@@ -6,7 +6,12 @@
 #include <cstdio>
 
 namespace dynamic_ui {
+struct Graphic {
+    uint16_t rows[16]{};
+    uint8_t bars[7]{};
+};
 struct View {
+    Graphic graphic{};
     uint32_t rev{};
     int64_t at{}, ms{};
     uint32_t ttl{};
@@ -23,14 +28,16 @@ struct View {
 struct Bus {
     std::mutex lock;
     uint32_t boot{}, id{}, pending{}, completed{};
-    unsigned tries{};
+    unsigned tries{}, poll_seconds=30;
     int64_t sent{}, queued{}, retry{}, synced{};
     char request[540]{}, result[128]{};
     View view;
     bool error=false, end_call=false;
 
     uint32_t enqueue(const char *json,int64_t now) {
-        if (pending || strlen(json)>=sizeof request) return 0;
+        if (strlen(json)>=sizeof request) return 0;
+        // User actions take priority over replaceable refreshes.
+        if (pending && (strncmp(request,R"({"op":"sync")",12) || !strcmp(request,json))) return 0;
         strcpy(request,json);
         tries=0;
         queued=now;
@@ -66,6 +73,12 @@ struct Bus {
         memcpy(view.body,p+77,96);
         memcpy(result,p+173,128);
         memcpy(view.buttons,p+301,60);
+        view.graphic={};
+        if (!memcmp(p+361,"A160",4)) {
+            memcpy(view.graphic.rows,p+365,32);
+            memcpy(view.graphic.bars,p+397,7);
+            poll_seconds=p[404]>=1 && p[404]<=30 ? p[404] : 30;
+        }
         error=false;
         synced=now;
         completed=pending;
@@ -85,7 +98,7 @@ struct Bus {
             end_call=false;
         } else if (boot && !id) {
             enqueue(R"({"op":"sync","v":1,"caps":7})",now);
-        } else if ((view.visible(now)||error) && now-synced>=15000)
+        } else if (boot && now-synced>=(view.visible(now)||error ? 15000 : poll_seconds*1000))
             enqueue(R"({"op":"sync"})",now);
     }
 };

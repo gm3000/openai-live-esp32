@@ -354,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
             print('Home web POST', code, flush=True)
 
     def do_POST(self):
-        if self.path not in ('/ui', '/prompts', '/profile', '/home', '/behaviors'):
+        if self.path not in ('/apps/config','/ui', '/prompts', '/profile', '/home', '/behaviors'):
             return self.send_error(404)
         if (self.headers.get('Host') != self.server.host
                 or self.headers.get('Origin') != 'http://' + self.server.host
@@ -366,6 +366,13 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 12288:
                 raise ValueError()
             request = json.loads(self.rfile.read(size).decode('utf-8'))
+            if self.path == '/apps/config':
+                import apps16
+                try:
+                    result=apps16.configure(request)
+                except FileExistsError:
+                    return self.send_error(409)
+                return self.reply('application/json',json.dumps(result).encode())
             if self.path == '/ui':
                 import ui_apps
                 return self.reply('application/json',json.dumps(ui_apps.web('preview',request,preview=True)).encode())
@@ -418,6 +425,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in ('/fonts/happy.ttf','/fonts/digits.ttf','/fonts/fredoka.txt','/fonts/zcoolkuaile.txt'):
             data = (HERE/'mobile/public'/self.path[1:]).read_bytes()
             mime = 'font/ttf' if self.path.endswith('.ttf') else 'text/plain; charset=utf-8'
+        elif self.path == '/apps/config':
+            import apps16
+            return self.reply('application/json',json.dumps(apps16.catalog()).encode())
         elif self.path == '/apps':
             data = (HERE/'apps.html').read_bytes()
             mime = 'text/html; charset=utf-8'
@@ -477,7 +487,10 @@ class HomeServer(ThreadingHTTPServer):
 
 
 def start(bind):
+    import apps16
+    jobs=apps16.scheduler()
     server = HomeServer((bind,47821),Handler)
+    server.jobs=jobs
     server.profile = ProfileEditor()
     server.host = bind+':47821'
     server.page = (HERE/'camera_dashboard.html').read_bytes()

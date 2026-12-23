@@ -1,6 +1,6 @@
 import {relayMode,routeStatus,reportRoute,monitorAudio,hasRelay,waitForCandidates} from './route'
 import {animate,sample,pose,interrupt} from "./face"
-import {app,stage,endGame,timerActive,dismiss,watchActive} from "./screen"
+import {online,app,stage,endGame,timerActive,dismiss,watchActive} from "./screen"
 const byId=(id:string)=>document.getElementById(id)!
 const btn=(id:string)=>byId(id) as HTMLButtonElement
 const call=btn('call'), mute=btn('mute'), cc=btn('cc'), remote=byId('remote') as HTMLAudioElement
@@ -22,7 +22,7 @@ function ready(ok:boolean){
     try{localStorage.removeItem("keep-live")}catch{}
   }
   btn('watch').hidden=!ok
-  paired=ok;pair.hidden=ok;byId('bottom').hidden=!ok;call.disabled=!ok
+  online(ok);paired=ok;pair.hidden=ok;byId('bottom').hidden=!ok;call.disabled=!ok
   byId('settings').hidden=!ok;state.textContent=ok?'就绪':'家庭配对'
 }
 async function post(path:string,body:object,signal?:AbortSignal){

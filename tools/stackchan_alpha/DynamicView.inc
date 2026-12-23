@@ -2,6 +2,34 @@
 namespace ui = dynamic_ui;
 lv_obj_t *app_key,*app_panel,*app_title,*app_body,*app_bar,*app_buttons[3];
 uint32_t displayed_rev;
+ui::Graphic graphic;
+
+void draw_graphic(lv_event_t *e) {
+    lv_area_t a;
+    lv_obj_get_coords(static_cast<lv_obj_t *>(lv_event_get_target(e)),&a);
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    auto rect=[&](int x,int y,int w,int h,uint32_t color) {
+        lv_area_t box{a.x1+x,a.y1+y,a.x1+x+w-1,a.y1+y+h-1};
+        d.bg_color=lv_color_hex(color);
+        lv_draw_rect(lv_event_get_layer(e),&d,&box);
+    };
+    for (int y=0;y<16;y++) {
+        auto row=graphic.rows[y];
+        for (int x=0;x<16;) {
+            if (!(row & (0x8000>>x))) { ++x;continue; }
+            int first=x;
+            while (x<16 && (row & (0x8000>>x))) ++x;
+            rect(10+2*first,16+2*y,2*(x-first),2,0xffcb66);
+        }
+    }
+    unsigned peak=0;
+    for (auto n:graphic.bars) if (n>peak) peak=n;
+    if (peak) for (int i=0;i<7;i++) {
+        int h=2+30*graphic.bars[i]/peak;
+        rect(252+7*i,51-h,5,h,i==6?0xffcb66:0x63edc6);
+    }
+}
 
 void init_apps(lv_obj_t *screen,lv_obj_t *controls) {
     ui::bus.boot=esp_random();
@@ -22,6 +50,7 @@ void init_apps(lv_obj_t *screen,lv_obj_t *controls) {
     app_panel=face::FaceDrawing::box(screen,310,111,0x101e30);
     lv_obj_add_flag(app_panel,LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_radius(app_panel,20,0);
+    lv_obj_add_event_cb(app_panel,draw_graphic,LV_EVENT_DRAW_MAIN,nullptr);
     app_title=label(app_panel,&sc_label,"",0x63edc6);
     app_body=label(app_panel,&sc_happy,"",0xfff4e7);
     for (auto *item:{app_title,app_body}) {
@@ -76,6 +105,15 @@ bool render_apps(bool live) {
     }
     if (changed) {
         displayed_rev=v.rev;
+        graphic=v.graphic;
+        bool artwork=false;
+        for (auto row:graphic.rows) artwork|=row!=0;
+        for (auto n:graphic.bars) artwork|=n!=0;
+        for (auto *item:{app_title,app_body}) {
+            lv_obj_set_width(item,artwork?190:304);
+            lv_obj_set_x(item,artwork?60:3);
+        }
+        lv_obj_invalidate(app_panel);
         lv_label_set_text(app_title,v.title);
         lv_obj_set_style_text_font(app_body,v.mode?&sc_digits:&sc_happy,0);
         lv_label_set_long_mode(app_body,LV_LABEL_LONG_SCROLL);

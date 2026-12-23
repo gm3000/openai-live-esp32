@@ -18,7 +18,7 @@
 <div id="shortcuts"><button id="watch" aria-label="开始计时" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m6 2 2-2m-8 8 3-4"/></svg><span>计时</span></button>
 <button class="round" id="settings" aria-label="更多选项"><svg viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3.5"/></svg></button></div></header>
 <section id="stage">
-<div id="watch-panel" hidden><div id="watch-title">正在计时</div>
+<div id="watch-panel" hidden><canvas width="192" height="32" id="trend" aria-label="应用图标和近七天记录，今天在最右侧" hidden></canvas><div id="watch-title">正在计时</div>
 <output id="elapsed" aria-live="off">00:00:00.0</output>
 <progress id="app-progress" max="100" hidden></progress><div id="app-actions"></div></div><canvas id="face" width="720" height="460" aria-label="小苹果的表情"></canvas>
 <div id="card" hidden><b></b><strong></strong><progress max="100" hidden></progress></div>

@@ -17,9 +17,9 @@ ssh "${ssh_opts[@]}" "$target" "$remote
   test -e .venv || ln -s ../v0141/.venv .venv
   test -e build/YOLOv3FP16.mlmodel || ln -s ../../v0141/build/YOLOv3FP16.mlmodel build/
   test -x ../v0150/fast/venv/bin/python"
-files=(ui_apps.py apps.html mobile/public/fonts stage.py mic_compare.py semantic_listener.py community/LICENSE community/motion.json behaviors.py behavior.html alpha_agent.json alpha_motion.json alpha_vision.json alpha_face.json tool_receipts.py home_tools.py visual_context.py broker.py sideband.py keyframes.py visual_prompts.py lan.py camera_dashboard.py camera_compare.py camera_dashboard.html metrics.py vision.py audio_timing.py
+files=(apps16 ui_apps.py apps.html mobile/public/fonts stage.py mic_compare.py semantic_listener.py community/LICENSE community/motion.json behaviors.py behavior.html alpha_agent.json alpha_motion.json alpha_vision.json alpha_face.json tool_receipts.py home_tools.py visual_context.py broker.py sideband.py keyframes.py visual_prompts.py lan.py camera_dashboard.py camera_compare.py camera_dashboard.html metrics.py vision.py audio_timing.py
        build/libstackchan_lan.dylib vlm_bench.py fastvlm_bench.py activate_console.py)
-COPYFILE_DISABLE=1 tar -cf - "${files[@]}" | ssh "${ssh_opts[@]}" "$target" "$remote cd v100a1200; tar -xf -"
+COPYFILE_DISABLE=1 tar --exclude=__pycache__ -cf - "${files[@]}" | ssh "${ssh_opts[@]}" "$target" "$remote cd v100a1200; tar -xf -"
 shasum -a 256 "${files[@]}" | ssh "${ssh_opts[@]}" "$target" "$remote cd v100a1200; shasum -a 256 -c -; .venv/bin/python -c 'import lan, broker, sideband, camera_dashboard, vision'"
 if [[ ${1:-} == --serial-idle || ${1:-} == --idle-heartbeat ]]; then
   ssh "${ssh_opts[@]}" "$target" "$remote cd v100a1200; .venv/bin/python activate_console.py $1"

@@ -1,7 +1,7 @@
 import * as core from './interaction.mjs'
 const kinds='face story number quiz choices score progress card math answer guess try reset'.split(' ')
 import {narrate,resetFace} from './face'
-const card=document.querySelector<HTMLElement>("#card")!,face=document.querySelector("canvas")!
+const card=document.querySelector<HTMLElement>("#card")!,face=document.querySelector<HTMLCanvasElement>("#face")!
 let expiry=0,secret:number|undefined,attempt=0
 const watch=document.querySelector<HTMLButtonElement>('#watch')!
 const panel=document.querySelector<HTMLElement>('#watch-panel')!
@@ -36,6 +36,12 @@ function paint(){
   elapsed.textContent=[part(ds/36000),part(ds/600%60),part(ds/10%60)].join(':')+'.'+ds%10
 }
 type Request={op:string,value?:number,rev?:number}
+let observing=false
+export function online(ok:boolean){
+  observing=ok
+  if(ok)void app({op:'sync'})
+  else closeApp()
+}
 let queue=Promise.resolve()
 export function app(req:Request){
   const task=queue.then(()=>send(req))
@@ -54,12 +60,13 @@ async function send(req:Request){
       if(!reply.ok)break
       const v=await reply.json()
       if(v.v!==1||v.id!==id)break
-      syncAt=Date.now()+15000
+      syncAt=Date.now()+(v.title?15000:1000*(v.poll||30))
       if(!v.title)closeApp()
       else{
         hide()
         panel.hidden=false;face.hidden=true
         mode=v.mode;origin=Date.now();base=v.ms;until=mode?0:origin+v.ttl
+        graphic(v)
         title.textContent=v.title;elapsed.textContent=v.body
         elapsed.classList.toggle('clock',!!mode)
         elapsed.classList.toggle('text',!mode&&Array.from(v.body).length>5)
@@ -86,7 +93,7 @@ async function send(req:Request){
 }
 setInterval(()=>{
   paint()
-  if(!panel.hidden&&Date.now()>=syncAt&&!document.hidden){
+  if(observing&&Date.now()>=syncAt&&!document.hidden&&card.hidden){
     syncAt=Date.now()+15000
     void app({op:'sync'})
   }
@@ -131,4 +138,21 @@ export function stage({op,title,text,value:v}:{op:string,title:string,text:strin
   else throw Error()
   expiry=until(secret!==undefined)
   return {ok:true}
+}
+function graphic(v:{image?:number[],bars?:number[]}){
+  const canvas=document.querySelector<HTMLCanvasElement>('#trend')!
+  canvas.hidden=!v.image?.length&&!v.bars?.length
+  if(canvas.hidden)return
+  const ctx=canvas.getContext('2d')!
+  ctx.clearRect(0,0,192,32)
+  ctx.fillStyle='#ffcb66'
+  const base=v.bars?0:80
+  for(const [y,row] of (v.image||[]).entries())
+    for(let x=0;x<16;x++)if(row&(32768>>x))ctx.fillRect(base+x*2,y*2,2,2)
+  const peak=Math.max(1,...(v.bars||[]))
+  for(const [i,n] of (v.bars||[]).entries()){
+    const h=2+Math.round(n*30/peak)
+    ctx.fillStyle=i===6?'#ffcb66':'#63edc6'
+    ctx.fillRect(54+i*20,32-h,14,h)
+  }
 }

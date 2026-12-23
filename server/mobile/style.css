@@ -12,7 +12,7 @@ i{border-radius:50%;background:#91a3b4;width:9px;height:9px;box-shadow:0 0 0 5px
 .live i{background:var(--mint);animation:pulse 3s infinite}
 @keyframes pulse{50%{box-shadow:0 0 0 7px #65ebc02e}}
 #stage{flex:1;display:grid;place-items:center;width:100%;min-height:0;position:relative}
-canvas{position:absolute;width:100%;height:100%;object-fit:contain;max-width:800px}
+#face{position:absolute;width:100%;height:100%;object-fit:contain;max-width:800px}
 button,input{font:inherit;appearance:none;-webkit-appearance:none;border:none;border-radius:40px;height:58px;text-align:center}
 button{color:#07251d;background:var(--mint);cursor:pointer;gap:10px;padding:0 32px;font-weight:600;font-size:17px;touch-action:manipulation;transition:transform .15s}
 button:active{transform:scale(.94)}
@@ -42,7 +42,7 @@ dialog button{margin-top:12px;font-size:15px}
 #card strong{font-size:clamp(24px,8vmin,60px);font-variant-numeric:tabular-nums}
 #card.large strong{font-size:clamp(48px,21vmin,130px)}
 progress{display:block;margin:22px auto;width:80%;max-width:480px;accent-color:var(--mint)}
-@media(max-height:520px){main{padding-block:6px max(8px,env(safe-area-inset-bottom))}header{position:absolute;top:10px;width:84%;z-index:2}#stage{padding-top:28px}canvas{height:92%}#caption{margin-bottom:4px;height:1.6em}button,.round{height:44px}#pair:not([hidden]){position:absolute;top:50%;transform:translateY(-50%);max-height:94%;overflow:auto;background:var(--bg);padding:14px;border-radius:25px}#card strong{font-size:6vmin}#card.large strong{font-size:16vmin}}
+@media(max-height:520px){main{padding-block:6px max(8px,env(safe-area-inset-bottom))}header{position:absolute;top:10px;width:84%;z-index:2}#stage{padding-top:28px}#face{height:92%}#caption{margin-bottom:4px;height:1.6em}button,.round{height:44px}#pair:not([hidden]){position:absolute;top:50%;transform:translateY(-50%);max-height:94%;overflow:auto;background:var(--bg);padding:14px;border-radius:25px}#card strong{font-size:6vmin}#card.large strong{font-size:16vmin}}
 #route-badge{color:#a1b7c9;font-size:12px;padding:3px 8px;background:#b9d9ff0d;border-radius:10px;white-space:nowrap}
 .network{display:flex;align-items:center;justify-content:space-between;margin-top:15px}
 #route{font:inherit;background:#233448;color:var(--mint);border:1px solid #ffffff1f;border-radius:12px;padding:10px}
@@ -66,3 +66,6 @@ progress{display:block;margin:22px auto;width:80%;max-width:480px;accent-color:v
 #app-actions button,#app-actions button:first-child{height:52px;min-width:0;padding:0 clamp(8px,3vw,22px);font-size:clamp(20px,5.4vmin,28px);font-weight:400;border:1px solid #65ebc047;background:#65ebc015;color:var(--mint)}
 #app-actions button:first-child{background:#65ebc0;color:#092b22}
 @media(max-height:450px){#watch-title{display:none}#app-actions button,#app-actions button:first-child{height:36px}#watch-panel{gap:4px}#elapsed,#elapsed.text{font-size:24px}#elapsed.clock{font-size:min(14vw,14vh)}}
+
+#trend{width:192px;height:32px;max-width:100%;image-rendering:pixelated}
+@media(max-height:450px){#trend{width:144px;height:24px}}

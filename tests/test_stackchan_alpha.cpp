@@ -530,9 +530,16 @@ int main() {
         response[12]=2;
         response[13]=100;
         response[29]='T';
+        memcpy(response+361,"A160",4);
+        response[365]=1;
+        response[403]=8;
+        response[404]=3;
         b.accept(response,2000);
         assert(!b.pending && b.view.visible(2099));
+        assert(b.view.graphic.rows[0]==1 && b.view.graphic.bars[6]==8 && b.poll_seconds==3);
         b.poll(7100);
+        assert(b.pending && b.enqueue(R"({"op":"menu"})",7101));
+        assert(!b.enqueue("{}",7101));
         assert(!b.view.mode && !b.view.visible(7100));
         b.enqueue("{}",8000);
         b.poll(10200);

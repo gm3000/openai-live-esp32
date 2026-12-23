@@ -1,5 +1,5 @@
 import * as core from './interaction.mjs'
-const canvas=document.querySelector("canvas")!
+const canvas=document.querySelector<HTMLCanvasElement>("#face")!
 const pen=canvas.getContext("2d")!
 const colors:Record<string,string>={Calm:"#81d4cb",Happy:"#ff982e",Laugh:"#ffbe58",Curious:"#38eabb",Thinking:"#ae88ff",Surprise:"#ffe065",Sad:"#519aff",Shy:"#ff779e",Confused:"#ff794e",Sleepy:"#ad91d9",Sleep:"#6585be"}
 let reaction="Calm",motion="",begin=0,until=0,strength=1,story:string[]=[],length=0,elapsed=0,lastSound=0

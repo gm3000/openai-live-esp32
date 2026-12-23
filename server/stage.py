@@ -43,8 +43,19 @@ def expand(config, watch=False, dynamic=False):
             + config['instructions'])
 
     if dynamic:
+        import apps16
         import ui_apps
-        stage['parameters']['properties']['op']['enum'] += list(ui_apps.APPS)
-        stage['description'] += ' To display apps, call stage op: ' + ', '.join(
-            name+'='+label for name,(label,_) in ui_apps.APPS.items()) + '. Display only. Use host_home for writes.'
-        config['instructions'] = '显示清单先委派stage。' + config['instructions']
+        active=apps16.settings()
+        stage['parameters']['properties']['op']['enum'] = OPS + [
+            'watch_start','watch_stop','watch_status','ui_open','ui_catalog']
+        names=[label for label,_ in ui_apps.APPS.values()]
+        names.extend(spec.label for name,(spec,_) in apps16.REGISTRY.items() if active[name].enabled)
+        stage['description'] = (
+            'Before narration story: title=2-6 comma moods Happy,Curious,Thinking,Surprise,Shy,Sad,Laugh,Calm; '
+            'text=none/sway/cheer/muse/hello or pair hello,sway for 16s+; value=4..24s. '
+            'title<=11,text<=22. number/score/progress(0..100) use value. math title=7+8 or 18-5, answer value. '
+            'guess 1..100, try value. face clears. watch_* stopwatch elapsed_ms. Unused fields empty/0. '
+            'ui_open title=' + '/'.join(names[:10]) +
+            '. value=0 display, positive minutes for focus/reminder, -1 cancel reminder, habit 1 mark/-1 undo. '
+            'ui_catalog value=page from 0 for more apps.')
+        config['instructions'] = '应用先委派stage ui_open。' + config['instructions']

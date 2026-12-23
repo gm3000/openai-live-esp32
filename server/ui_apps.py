@@ -9,6 +9,8 @@ import threading
 import time
 
 import home_tools
+import apps16
+import sqlite3
 
 VERSION = 1
 CAPS = 7  # cards/buttons, clocks, progress
@@ -53,8 +55,73 @@ class Screen:
     replies: dict = field(default_factory=dict)
     menu: int = 0
     last_seen: int = 0
+    focus: bool = False
+    who: str = ''
+    epoch: float = 0
+    plugin: str = ''
+    plugin_revision: int = 0
+    memory: object = None
+    db: object = None
+    cfg: dict = field(default_factory=dict)
+
+    def restore(self, now):
+        row=self.db.execute('SELECT data FROM clocks WHERE owner=?',(self.who,)).fetchone()
+        if not row:
+            if self.clock:
+                self.clock=''
+                self.frozen=0
+                self.focus=False
+                self.set(page(),now)
+            return
+        c=json.loads(row[0])
+        delta=round((c['deadline']-self.epoch)*1000)
+        if (self.clock==c['mode'] and self.total==c['total'] and self.focus==c['focus']
+                and self.frozen==c['frozen'] and (self.clock=='pause' or abs(self.base-now-delta)<500)):
+            return
+        self.clock=c['mode']
+        self.focus=c['focus']
+        self.total=c['total']
+        self.frozen=c['frozen']
+        self.base=now+delta
+        self.expected=None
+        self.show_clock(now)
+
+    def save_clock(self,now):
+        if self.clock:
+            data=dict(mode=self.clock,total=self.total,focus=self.focus,frozen=self.frozen,
+                      deadline=self.epoch+(self.base-now)/1000)
+            self.db.execute('INSERT OR REPLACE INTO clocks VALUES(?,?)',(self.who,json.dumps(data)))
+        else:
+            self.focus=False
+            self.db.execute('DELETE FROM clocks WHERE owner=?',(self.who,))
+
+    def show_clock(self,now):
+        if self.clock=='up':
+            self.set(page('正在计时','',('停止','watch_stop')),now)
+        else:
+            paused=self.clock=='pause'
+            title='已暂停' if paused else ('番茄钟' if self.focus else '倒计时')
+            self.set(page(title,'',('继续','resume') if paused else ('暂停','pause'),
+                          ('取消','cancel')),now)
+
+    def sync(self,now):
+        if self.plugin and not self.cfg[self.plugin].enabled and not self.clock:
+            self.set(page(),now)
+        if self.plugin and self.cfg[self.plugin].shared and not self.clock:
+            until,previous,rev=self.until,self.view,self.rev
+            self.run(dict(op=self.plugin),now)
+            self.until=until
+            if previous==self.view:
+                self.rev=rev
+        if not self.view['title'] and self.cfg['ui_remind'].enabled:
+            if self.db.execute('DELETE FROM alarms WHERE owner=? AND ready=1',(self.who,)).rowcount:
+                self.set(page('休息提醒','放松一下',('知道了','face'),ttl=8000,
+                              image=apps16.REGISTRY['ui_remind'][0].rows),now)
+        return 'synced'
+
 
     def set(self, view, now):
+        self.plugin=""
         data = dict(view)
         buttons = data.pop('buttons')
         if len(buttons)>3:
@@ -74,6 +141,7 @@ class Screen:
     def refresh(self, now):
         if self.clock=='down' and now>=self.base:
             self.clock=''
+            self.focus=False
             self.frozen=0
             self.set(page('倒计时','时间到',ttl=5000),self.base)
         if not self.clock and self.until and now>=self.until:
@@ -96,7 +164,7 @@ class Screen:
             if not self.clock:
                 self.base=now
             self.clock='up'
-            self.set(page('正在计时','',('停止','watch_stop')),now)
+            self.show_clock(now)
         elif op=='watch_stop' and self.clock in ('','up'):
             if self.clock:
                 self.last_watch=self.read(now)
@@ -120,9 +188,8 @@ class Screen:
             return 'error: invalid timer state'
         self.expected=None
         if self.clock in ('down','pause'):
-            paused=self.clock=='pause'
-            self.set(page('已暂停' if paused else '倒计时','',('继续','resume') if paused else ('暂停','pause'),
-                          ('取消','cancel')),now)
+            self.show_clock(now)
+        self.save_clock(now)
         return self.timer('watch_status' if op.startswith('watch_') else 'status',0,now)
 
     def run(self, req, now, preview=False):
@@ -130,8 +197,22 @@ class Screen:
         value=req.get('value',req.get('seconds',0))
         if type(value)!=int or not -9999<=value<=99999 or not isinstance(op,str):
             raise ValueError('invalid input')
+        if op in ('ui_catalog','ui_open'):
+            names={label:name for name,(label,_) in APPS.items()}
+            names.update({spec.label:name for name,(spec,_) in apps16.REGISTRY.items() if self.cfg[name].enabled})
+            if op=='ui_catalog':
+                items=list(names)
+                if not 0<=value<len(items):
+                    return 'error: page'
+                name=names[items[value]]
+                hint=apps16.REGISTRY[name][0].hint if name in apps16.REGISTRY else 'display'
+                return f'{value+1}/{len(items)} {items[value]} {hint}'
+            title=req.get('title')
+            if not isinstance(title,str) or title not in names:
+                return 'error: unknown or disabled app'
+            op=names[title]
         if op=='sync':
-            return 'synced'
+            return self.sync(now)
         if op=='tap':
             if req.get('rev')!=self.rev or not 0<=value<len(self.actions):
                 return 'error: stale screen'
@@ -155,10 +236,22 @@ class Screen:
             self.set(page(),now)
         elif op=='menu':
             entries=[(label,name) for name,(label,_) in APPS.items()]
+            entries.extend((spec.label,name) for name,(spec,_) in apps16.REGISTRY.items()
+                           if self.cfg[name].enabled)
             self.menu=value%max(1,(len(entries)+1)//2)
             controls=entries[self.menu*2:self.menu*2+2]
             controls.append(('更多',dict(op='menu',value=self.menu+1)))
             self.set(page('应用','选择应用',*controls,ttl=12000),now)
+        elif op in apps16.REGISTRY:
+            if not self.cfg[op].enabled:
+                return 'error: disabled'
+            result=apps16.REGISTRY[op][1](apps16.Context(self,op),value,now)
+            if isinstance(result,str):
+                return result
+            self.set(result,now)
+            self.plugin=op
+            self.plugin_revision=self.cfg[op].revision
+            return 'ok '+op+' '+result['title']+' '+result['body']
         elif op in APPS:
             result=APPS[op][1](self,req,now,preview)
             if isinstance(result,str):
@@ -191,6 +284,8 @@ class Screen:
             answer,self.expected=self.expected,None
             self.rounds+=1
             self.points+=int(value==answer)
+            if value==answer:
+                apps16.emit(self.db,self.cfg,self.who,'math_correct',self.epoch)
             self.set(page('答对了' if value==answer else '再接再厉',f'答案 {answer}  得分 {self.points}/{self.rounds}',('再来','ui_math'),('返回','face'),ttl=5000),now)
             return f'correct={int(value==answer)} expected={answer} score={self.points}/{self.rounds}'
         else:
@@ -250,6 +345,9 @@ def options(screen,req,now,preview):
 
 def dispatch(key,request,now=None,preview=False):
     with LOCK:
+        if preview:
+            key=('preview',key)
+        epoch=time.time() if now is None else now/1000
         if now is None:
             now=now_ms()
         if request.get('v')!=VERSION or request.get('caps')!=CAPS:
@@ -258,21 +356,49 @@ def dispatch(key,request,now=None,preview=False):
         if type(seq)!=int or not 0<seq<=0xffffffff:
             raise ValueError('sequence')
         if key not in SCREENS and len(SCREENS)>=64:
-            del SCREENS[min(SCREENS,key=lambda k:SCREENS[k].last_seen)]
+            oldest=min(SCREENS,key=lambda k:SCREENS[k].last_seen)
+            old=SCREENS.pop(oldest)
+            if old.memory is not None:
+                old.memory.close()
         s=SCREENS.setdefault(key,Screen())
+        if preview and s.memory is None:
+            s.memory=apps16.connect(True)
+        s.who=apps16.owner(key)
+        s.epoch=epoch
         s.last_seen=now
-        s.refresh(now)
-        if seq in s.replies:
-            note=s.replies[seq]
-        elif seq<=s.last:
-            note='error: stale request'
-        else:
-            note=s.run(request,now,preview)
-            s.last=seq
-            s.replies[seq]=note
-            if len(s.replies)>16:
-                del s.replies[next(iter(s.replies))]
-        return dict(s.snapshot(now),id=seq,result=note)
+        try:
+            with apps16.transaction(s.memory) as db:
+                s.db=db
+                s.cfg=apps16.settings(db)
+                s.refresh(now)
+                apps16.sweep(db,epoch,s.cfg)
+                s.restore(now)
+                if s.plugin and s.plugin_revision!=s.cfg[s.plugin].revision:
+                    # An old tap must never be applied to a newly shared scope.
+                    if s.cfg[s.plugin].enabled:
+                        s.run(dict(op=s.plugin),now,preview)
+                    else:
+                        s.set(page(),now)
+                if seq in s.replies:
+                    note=s.replies[seq]
+                elif seq<=s.last:
+                    note='error: stale request'
+                else:
+                    note=s.run(request,now,preview)
+                    s.last=seq
+                    s.replies[seq]=note
+                    if len(s.replies)>16:
+                        del s.replies[next(iter(s.replies))]
+                alarm=db.execute('SELECT due FROM alarms WHERE owner=?',(s.who,)).fetchone()
+                delay=max(1,min(30,int(alarm[0]-epoch))) if alarm and not s.view['title'] else 30
+                return dict(s.snapshot(now),id=seq,result=note,poll=delay)
+        except Exception:
+            SCREENS.pop(key,None)
+            if s.memory is not None:
+                s.memory.close()
+            raise
+        finally:
+            s.db=None
 
 
 def packet(data):
@@ -285,7 +411,7 @@ def packet(data):
             raise ValueError()
         view=dispatch(('robot',boot),dict(req,id=seq,v=VERSION,caps=CAPS))
         return encode(view)
-    except (TypeError,ValueError,KeyError,OverflowError,RecursionError):
+    except (TypeError,ValueError,KeyError,OverflowError,RecursionError,sqlite3.Error,OSError):
         return b'E150'.ljust(960,b'\0')
 
 
@@ -296,6 +422,11 @@ def encode(view):
         if not isinstance(text,str):
             raise ValueError()
         data+=text.encode()[:size-1].decode(errors='ignore').encode().ljust(size,b'\0')
+    # Legacy devices ignore these previously zero-filled bytes.
+    image=view.get('image') or (0,)*16
+    bars=view.get('bars') or (0,)*7
+    data+=struct.pack('<4s16H7B',b'A160',*image,*(min(n,255) for n in bars))
+    data+=bytes([view.get('poll',30)])
     return data.ljust(960,b'\0')
 
 
@@ -305,4 +436,5 @@ def web(device,req,preview=False):
     result=dispatch((device,req["page"]),req,preview=preview)
     if preview:
         result["apps"]={name:label for name,(label,_) in APPS.items()}
+        result["apps"].update({name:spec.label for name,(spec,_) in apps16.REGISTRY.items()})
     return result

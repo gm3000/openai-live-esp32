@@ -40,9 +40,9 @@ extern "C" esp_err_t __wrap_nvs_flash_erase_partition(const char *) { return ESP
 uint32_t alpha_tx_starvations();
 namespace {
 #ifdef STACKCHAN_MOON13
-constexpr char tag[] = "Alpha15.8.1";
+constexpr char tag[] = "Alpha16.9.1";
 #else
-constexpr char tag[] = "Alpha15.8.1-cpp";
+constexpr char tag[] = "Alpha16.9.1-cpp";
 #endif
 static_assert(LIVE_MAX_FUNCTION_TOOLS == 11);
 AudioCodec *codec;
