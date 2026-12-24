@@ -14,6 +14,7 @@ import time
 
 import broker
 import home_tools
+import math_voice
 import mobile_relay
 import host
 import robot
@@ -119,6 +120,8 @@ def home(client, data):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
     def log_message(self,*args):
         pass
 
@@ -127,6 +130,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type",kind)
         self.send_header("Content-Length",str(len(body)))
+        # Allow a paired round to reuse TLS. Rejected uploads may have unread
+        # body bytes, so never parse another request on that connection.
+        if status != 200 or not self.path.startswith('/math/'):
+            self.send_header('Connection','close')
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
@@ -136,6 +143,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie",f"{COOKIE}={cookie}; Path=/; Max-Age={TTL if cookie else 0}; Secure; HttpOnly; SameSite=Strict")
         self.end_headers()
         self.wfile.write(body)
+
+    def redirect(self,path):
+        self.send_response(303)
+        self.send_header('Location',path)
+        self.send_header('Content-Length','0')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Connection','close')
+        self.end_headers()
 
     def allowed(self):
         return self.headers.get('Host')==f'{ADDR}:{PORT}' and ipaddress.ip_address(self.client_address[0]) in NETWORK
@@ -152,16 +167,30 @@ class Handler(BaseHTTPRequestHandler):
                 ready = self.device() in paired()
             return self.reply(200,dict(ready=ready))
         name = self.path.split('?',1)[0]
+        if name == '/math':
+            return self.redirect('/math/')
+        if name == '/math/':
+            name = '/math/index.html'
+        if name.startswith('/math/'):
+            with LOCK:
+                ready = self.device() in paired()
+            if not ready:
+                if name == '/math/index.html':
+                    return self.redirect('/')
+                return self.reply(401,{})
         entry = self.server.files.get(name)
         if not entry:
             return self.reply(404,{})
         return self.reply(200,*entry)
 
     def do_POST(self):
-        if (not self.allowed() or self.headers.get('Origin')!=ORIGIN or
-                self.headers.get_content_type()!='application/json' or self.headers.get('Transfer-Encoding')):
+        if (not self.allowed() or self.headers.get('Origin')!=ORIGIN or self.headers.get('Transfer-Encoding')):
             return self.reply(403,{})
         try:
+            if self.path == '/math/voice':
+                return self.math_audio()
+            if self.headers.get_content_type() != 'application/json':
+                return self.reply(403,{})
             n = int(self.headers['Content-Length'])
             if not 0<n<=12000:
                 raise ValueError()
@@ -176,6 +205,33 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             print('mobile request failed',type(e).__name__,flush=True)
             self.reply(502,{})
+
+    def math_audio(self):
+        if self.headers.get_content_type() != 'application/octet-stream':
+            return self.reply(415,{})
+        device = self.device()
+        with LOCK:
+            if device not in paired():
+                return self.reply(401,{})
+            if not permit(('math',device),90,60) or not permit('math_all',240,60):
+                return self.reply(429,{})
+        # Never hold the pairing/Live lock during upload or inference.
+        if len(self.headers.get_all('Content-Length', [])) != 1:
+            return self.reply(400,{})
+        n = int(self.headers['Content-Length'])
+        if n < 0 or n % 2 or n > math_voice.MAX_BYTES or 0 < n < 3200:
+            return self.reply(400,{})
+        pcm = self.rfile.read(n)
+        if len(pcm) != n:
+            return self.reply(400,{})
+        try:
+            result = math_voice.process(pcm)
+        except OSError:
+            return self.reply(503,{})
+        with LOCK:
+            if device not in paired():
+                return self.reply(401,{})
+        return self.reply(200,result)
 
     def route(self,data):
         device = self.device()

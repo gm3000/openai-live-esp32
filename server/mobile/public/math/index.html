@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090d16">
+<title>小苹果 · 口算练习</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs><image id="sheet" width="1408" height="1536" href="companions.png"/></defs></svg>
+<main aria-label="小苹果口算练习">
+ <nav id="roster" aria-label="选择题型和查看伙伴数量"></nav>
+ <section id="stage">
+  <div id="apple" aria-hidden="true">
+   <svg id="face" viewBox="0 0 720 370" fill="#fff8eb">
+    <g id="float">
+     <g id="eyes">
+      <rect x="186" y="94" width="66" height="106" rx="33"/>
+      <rect x="468" y="94" width="66" height="106" rx="33"/>
+     </g>
+     <g fill="none" stroke="currentColor" stroke-linecap="round">
+      <path id="joy" d="M175 170Q219 85 263 170M457 170Q501 85 545 170" stroke-width="21"/>
+      <path id="blush" d="M145 246h54m322 0h54" stroke="#ff7194" stroke-width="20"/>
+      <path id="smile" d="M318 231Q360 281 402 231" stroke-width="16"/>
+      <path id="big-smile" d="M311 222Q360 304 409 222Z" fill="#ff8eaa" stroke-width="13"/>
+     </g>
+     <g id="stars" fill="#ffcf63">
+      <path d="M116 66q4 34 32 37-28 3-32 37-4-34-32-37 28-3 32-37M602 70q4 30 29 34-25 4-29 34-4-30-29-34 25-4 29-34"/>
+      <path fill="#65ebc0" d="M564 29q2 16 16 18-14 2-16 18-2-16-16-18 14-2 16-18M155 25q2 14 14 16-12 2-14 16-2-14-14-16 12-2 14-16"/>
+     </g>
+    </g>
+   </svg>
+  </div>
+  <div id="launch">
+   <div class="modes">
+    <button id="daily" aria-pressed="false">
+     <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+     <span>今日练习</span><b>0/3</b>
+    </button>
+    <button id="mixed" aria-label="加减混合" aria-pressed="false"><span>加减</span>混合</button>
+    <label class="scope drill"><select id="focus" aria-label="专项练习"><option value="0">专项</option><option value="2">进位加</option><option value="3">退位减</option></select></label>
+    <label class="scope"><select id="range" aria-label="加减法中每个数的范围"><option value="10">10 以内</option><option value="20">20 以内</option><option value="100">100 以内</option></select></label>
+   </div>
+   <div class="choices">
+    <a href="../" id="home" aria-label="返回小苹果"><svg viewBox="0 0 24 24"><path d="M3 10 12 3 21 10V20H15V14H9V20H3Z"/></svg></a>
+    <button id="start"><svg class="microphone" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg><span></span></button>
+    <button id="manual" aria-label="只点数字，不开麦" title="点数字练习"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6.5 9h.1m3.5 0h.1m3.5 0h.1m3.5 0h.1M6.5 12h.1m3.5 0h.1m3.5 0h.1m3.5 0h.1M9 15h6"/></svg></button>
+   </div>
+   <div class="foot">
+    <p id="privacy" title="语音只发给家中 Mac mini">家中识别 · 五题关麦</p>
+    <button id="history" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19v-4m5 4v-8m5 8v-5m5 5V6"/></svg>成长记录</button>
+   </div>
+   <p id="temporary" role="status" hidden>本次练习暂时无法保存</p>
+  </div>
+  <div id="play" hidden>
+   <button id="mic" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg><span aria-live="polite">开麦答题</span></button>
+   <button id="problem" aria-live="polite"></button>
+   <div id="tools">
+    <button id="back" aria-label="回到小苹果" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5L3 12L10 19M3 12H21"/></svg></button>
+    <div id="middle"></div>
+    <button id="hint" aria-label="提示" title="提示"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17C9 13 5 13 5 8.9a7 7 0 1 1 14 0C19 13 15 13 15 17ZM10 21h4"/></svg></button>
+   </div>
+   <div id="keys" role="group" aria-label="点数字回答"></div>
+  </div>
+ </section>
+ <div id="guests" aria-hidden="true"></div>
+ <div id="notice" role="status"></div>
+</main>
+<dialog id="journal" aria-labelledby="journal-title">
+ <header>
+  <div><h1 id="journal-title">成长记录</h1><p id="location">仅保存在这个浏览器</p></div>
+  <button id="dismiss" aria-label="关闭记录" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+ </header>
+ <div id="report"></div>
+</dialog>
+<script src="trainer.js"></script>
+<script src="journal.js"></script>
+<script src="voice.js"></script>
+<script src="practice.js"></script>
+</body></html>

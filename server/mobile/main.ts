@@ -52,7 +52,12 @@ btn('watch').onclick=()=>{
 }
 byId('settings').onclick=()=>{
   byId('preview').hidden=!paired||!!current||timerActive()
+  btn('practice').disabled=!paired||!!current||timerActive()||watchActive()
+  btn('practice').textContent=current?'挂断后可练口算':timerActive()||watchActive()?'结束计时后可练口算':'口算练习'
   menu.showModal()
+}
+btn('practice').onclick=()=>{
+  if(paired&&!current&&!timerActive()&&!watchActive())location.assign('/math/')
 }
 btn('play-preview').onclick=()=>{
   if(current||!paired||timerActive())return
