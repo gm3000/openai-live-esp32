@@ -15,6 +15,7 @@ import time
 import broker
 import home_tools
 import math_voice
+import math_progress
 import mobile_relay
 import host
 import robot
@@ -191,6 +192,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.math_audio()
             if self.headers.get_content_type() != 'application/json':
                 return self.reply(403,{})
+            if self.path == '/math/progress':
+                with LOCK:
+                    device = self.device()
+                    if device not in paired():
+                        return self.reply(401,{})
+                    if not permit(('progress',device),240,60):
+                        return self.reply(429,{})
+                if len(self.headers.get_all('Content-Length',[])) != 1:
+                    raise ValueError()
+                size = int(self.headers['Content-Length'])
+                if not 0 < size <= math_progress.MAX_BODY:
+                    raise ValueError()
+                body = self.rfile.read(size)
+                if len(body) != size:
+                    raise ValueError()
+                data = json.loads(body)
+                if not isinstance(data,dict):
+                    raise ValueError()
+                return self.reply(*math_progress.exchange(ROOT,data))
             n = int(self.headers['Content-Length'])
             if not 0<n<=12000:
                 raise ValueError()

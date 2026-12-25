@@ -14,6 +14,7 @@ try{
     return route.fulfill({path:fileURLToPath(new URL('./dist'+url.pathname,import.meta.url))})
   })
   await page.goto('http://localhost/math/index.html')
+  assert.equal(await page.evaluate(()=>progressKey),'stackchan.math.test.v1')
   await page.click('#mixed')
   await page.selectOption('#focus','3')
   await page.selectOption('#range','100')
@@ -34,7 +35,7 @@ try{
   await page.click('#manual')
   await page.mouse.move(5,5)
   await page.evaluate(()=>document.fonts.ready)
-  const baseline=await page.screenshot()
+  const baseline=await page.screenshot({mask:[page.locator('#clock')]})
   for(const sel of ['.buddy','#n1','#hint','#mic','#back','#problem']){
     const button=page.locator(sel).first()
     const rect=await button.boundingBox()
@@ -46,12 +47,12 @@ try{
     await button.hover()
     await page.waitForTimeout(160)
     assert.ok(await button.evaluate(el=>el.matches(':hover')),sel+' missed')
-    assert.ok(baseline.equals(await page.screenshot()),sel+' changed on hover')
+    assert.ok(baseline.equals(await page.screenshot({mask:[page.locator('#clock')]})),sel+' changed on hover')
     if(sel==='.buddy'){
       await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height-1.25)
       await page.waitForTimeout(500)
       assert.deepEqual(await page.evaluate(()=>crossings),['pointerenter'])
-      assert.ok(baseline.equals(await page.screenshot()),'unstable partner edge')
+      assert.ok(baseline.equals(await page.screenshot({mask:[page.locator('#clock')]})),'unstable partner edge')
     }
     await page.mouse.move(5,5)
   }
@@ -129,6 +130,25 @@ try{
   await page.click('#history')
   assert.match(await page.textContent('#report'),/掌握率/)
   assert.match(await page.textContent('#report .weak'),/退位减/)
+  await page.click('#dismiss')
+  await page.selectOption('#range','10')
+  await page.selectOption('#focus','4')
+  await page.click('#manual')
+  const signs=[]
+  for(let i=0;i<10;i++){
+    const q=await page.evaluate(()=>question(state))
+    signs.push(q.t)
+    assert.ok(await page.isVisible('#send'))
+    assert.equal(await page.locator('#middle>i').count(),10)
+    await page.keyboard.type(String(q.answer))
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(()=>!locked)
+  }
+  assert.equal(signs.filter(t=>t===2).length,5)
+  await page.reload()
+  assert.match(await page.textContent('#score'),/10\/10.*平均.*最佳/)
+  await page.click('#history')
+  assert.match(await page.textContent('#speed-report'),/10 以内/)
   console.log(browserType+': centered in 9 viewports, stable hover, carry and borrow hints, resume and report passed')
 }finally{
   await browser.close()

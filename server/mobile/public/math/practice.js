@@ -1,89 +1,21 @@
 const {types,question,transition}=Trainer
 const $=s=>document.querySelector(s)
-const svgDefs=document.querySelector('defs')
-// Source coordinates in the supplied 1408 × 1536 illustration. Each view draws
-// the same sheet. The leaf or flower pivots where its stem meets the head.
-const sprites={
- blue:{
-   box:'1129 622 163 311', pivot:[1235,831],
-   head:'1115 757 174 174', sprout:.30,
-   body:'M1215 822L1225 820L1251 837C1265 857 1260 891 1231 913Q1234 935 1218 920Q1199 923 1183 918Q1174 928 1169 918L1171 915C1149 902 1141 878 1149 855Q1160 821 1215 822Z',
-   crown:'M1216 824C1250 813 1277 778 1264 741L1253 719C1237 766 1189 756 1188 721C1164 752 1112 731 1146 698Q1152 692 1168 692C1110 681 1167 633 1192 662C1199 615 1266 619 1242 669C1291 639 1309 704 1260 709L1247 707L1267 739C1286 778 1275 811 1249 839Z'
- },
- snowball:{
-   box:'318 49 298 441', pivot:[372,284],
-   body:'M356 287L380 274C440 274 473 323 432 377Q438 396 466 384C503 321 608 348 608 419C607 490 493 514 461 441L457 411L441 410Q448 431 437 452L445 464Q448 478 429 465L424 460L402 458L392 468Q378 475 385 462L395 452C377 427 422 388 393 376C354 364 339 326 356 287Z',
-   crown:'M359 291C329 233 327 199 359 158Q360 138 379 125C325 134 306 98 343 81Q362 74 386 100C342 41 430 45 425 94C452 66 513 124 450 126C512 151 466 206 425 146C426 182 373 188 361 164C339 204 354 248 386 277Z'
- },
- stone:{
-   box:'49 149 240 328', pivot:[199,285],
-   head:'50 203 274 274', sprout:.54,
-   body:'M89 391L117 319Q150 282 179 285L205 283Q231 286 247 301L257 305L279 382Q282 391 270 407L274 423Q286 433 274 434L265 419C258 429 243 444 218 454Q229 473 213 469L207 460Q175 471 145 454Q136 470 130 462L135 451Q103 429 89 391Z',
-   crown:'M186 288Q205 221 178 178L168 177Q153 202 125 211Q82 217 57 243C60 163 110 142 158 165Q183 163 182 178C199 192 212 245 213 285Z'
- },
- red:{
-   box:'841 115 218 327', pivot:[875,266],
-   head:'821 204 156 156', sprout:.36,
-   chin:'M839 253H947V331Q918 354 895 355Q864 356 839 322Z',
-   body:'M862 266L888 260C953 261 958 338 906 355Q919 360 935 344Q948 335 948 348L934 357Q919 370 917 370C920 389 925 407 910 419Q923 438 911 436L900 423L887 423L877 434Q862 438 874 419C850 392 899 364 877 351C843 333 838 295 862 266Z',
-   crown:'M863 269C856 230 877 184 912 163Q937 124 966 122C1010 116 1029 152 1050 160C1013 158 992 188 949 169Q925 160 914 162C882 192 876 222 888 264Z'
- },
- wave:{
-   box:'473 563 174 217', pivot:[575,621],
-   body:'M568 621L587 613Q630 612 641 640Q647 672 621 693L631 687Q642 677 640 691L619 710Q619 750 608 761Q622 780 601 768L593 761L588 771Q581 776 579 763Q553 777 570 760Q577 757 579 749C570 730 599 704 585 695C559 683 544 648 568 621Z',
-   crown:'M568 627Q563 594 550 581C520 642 505 600 480 620Q492 554 550 580Q574 589 592 616Z'
- },
- violet:{
-   box:'905 1065 467 397', pivot:[1139,1222],
-   head:'1023 1140 228 228', sprout:.42,
-   chin:'M1033 1190H1240L1226 1272Q1202 1281 1208 1320L1196 1350Q1154 1373 1117 1356L1052 1326Z',
-   body:'M1119 1220L1156 1217L1179 1222Q1190 1193 1201 1194Q1208 1196 1197 1202Q1187 1208 1184 1224L1205 1235Q1222 1211 1230 1219Q1234 1222 1225 1223Q1216 1223 1208 1238Q1223 1250 1226 1283L1236 1278L1246 1281Q1246 1252 1276 1264Q1291 1243 1304 1259Q1318 1247 1324 1270Q1330 1263 1342 1272Q1359 1262 1352 1287Q1372 1294 1353 1323Q1376 1342 1341 1353Q1352 1370 1326 1378Q1321 1394 1295 1394Q1292 1406 1271 1396Q1249 1399 1230 1382L1209 1389Q1212 1416 1189 1435L1194 1449Q1198 1461 1188 1454L1172 1438L1146 1437Q1123 1461 1123 1448L1130 1435C1107 1412 1112 1385 1126 1357Q1052 1337 1077 1263Q1065 1248 1046 1254Q1036 1251 1047 1248Q1065 1246 1079 1258L1097 1237Q1080 1214 1064 1212Q1054 1203 1070 1207Q1090 1216 1100 1233Z M1193 1351L1206 1340L1219 1371L1203 1368Z',
-   crown:'M1123 1225C1124 1184 1107 1141 1068 1110Q1055 1100 1042 1110Q1008 1135 974 1127Q937 1124 916 1140Q954 1036 1071 1107Q1141 1147 1155 1223Z'
- },
- yellow:{
-   box:'1099 129 297 315', pivot:[1189,269],
-   head:'1094 202 165 165', sprout:.32,
-   chin:'M1097 252H1253V337L1210 355Q1179 366 1144 350L1097 322Z',
-   body:'M1173 262L1205 267Q1221 276 1225 297L1245 296Q1233 331 1207 337L1190 357Q1191 368 1201 390Q1207 407 1196 421Q1210 440 1195 436L1186 425L1176 425L1166 436Q1150 439 1165 421C1138 397 1167 366 1158 357Q1141 349 1131 330Q1110 323 1105 291L1128 297Q1140 270 1173 262Z',
-   crown:'M1171 266Q1202 212 1252 184C1269 180 1272 148 1307 140C1336 129 1361 147 1386 164C1358 167 1340 197 1296 189Q1263 181 1254 185Q1219 217 1204 272Z'
- }
-}
-
-// Front badge, left arrival and right arrival. A single drawing can face both ways.
-const teams=[
- ['blue','snowball','blue'],
- ['stone','stone','stone'],
- ['red','red','wave'],
- ['violet','violet','violet'],
- ['yellow','yellow','yellow']
-]
-for(const [key,s] of Object.entries(sprites)){
- const parts=['body','crown']
- if(s.chin)parts.push('chin')
- svgDefs.insertAdjacentHTML('beforeend',parts.map(part=>
-   `<clipPath id="${key}-${part}"><path clip-rule="evenodd" d="${s[part]}"/></clipPath>`
- ).join(''))
-}
-
-function art(t,left=null){
- const icon=left===null
- const key=teams[t][icon?0:left?1:2], s=sprites[key]
- const [x,y]=s.pivot, zoom=icon?s.sprout:1
- const flip=!icon && (left?key==='yellow':['stone','wave','violet'].includes(key))
- const layer=part=>`<g clip-path="url(#${key}-${part})"><use href="#sheet"/></g>`
- const face=icon&&s.chin?`<g clip-path="url(#${key}-chin)">${layer('body')}</g>`:layer('body')
- return `<svg viewBox="${icon?s.head:s.box}" preserveAspectRatio="xMidYMid meet" aria-hidden="true" ${flip?'style="transform:scaleX(-1)"':''}>
-    ${face}
-    <g transform="translate(${x} ${y}) scale(${zoom}) translate(${-x} ${-y})">
-      <g class="crown" style="transform-origin:${x}px ${y}px">${layer('crown')}</g>
-    </g>
-  </svg>`
-}
-
 const stage=$('#stage'), apple=$('#apple')
 const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)')
 const prompts=['数圆点','分与合','练加法','练减法','凑十']
-const progressKey='stackchan.math.v1'
+// Keep test fixtures separate even when automation runs against the paired page.
+const testSession=navigator.webdriver||['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+const sharedHome=!testSession&&location.origin==='https://192.168.0.120:47822'
+const progressKey=sharedHome?FamilyMath.cacheKey:testSession?'stackchan.math.test.v1':'stackchan.math.preview.v1'
+function syncStatus(message){
+ $('#location').textContent=message
+ $('#connection').textContent=message
+ const warn=!message.startsWith('已同步')&&message!=='同步中…'
+ $('#syncWarning').hidden=!warn
+ $('#syncWarning').textContent=message
+}
+const family=sharedHome?FamilyMath.client({getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v)},syncStatus,reloadProgress):null
+const readRaw=()=>family?family.raw():localStorage.getItem(progressKey)
 let savedRaw=null, locked=false, hideTimer, hintTimer, since=null
 function temporary(){
   $('#temporary').hidden=false
@@ -91,7 +23,7 @@ function temporary(){
 }
 function loadProgress(){
   try{
-    savedRaw=localStorage.getItem(progressKey)
+    savedRaw=readRaw()
     return Trainer.decode(savedRaw)
   }catch{
     temporary()
@@ -119,8 +51,10 @@ function beginTiming(){
 function reloadProgress(){
  if(locked||!$('#temporary').hidden)return
  try{
-   if(localStorage.getItem(progressKey)===savedRaw)return
+   if(readRaw()===savedRaw)return
  }catch{temporary();return}
+ pauseClock()
+ finishText=''
  mic.stop()
  state=loadProgress()
  badges.forEach((_,i)=>updateCount(i,state.groups[i].count))
@@ -128,16 +62,19 @@ function reloadProgress(){
  if($('#journal').open)showReport(state)
 }
 function saveProgress(next){
- if(!$('#temporary').hidden)return true
+ if(!$('#temporary').hidden)return !family
  try{
-   if(localStorage.getItem(progressKey)!==savedRaw){
+   if(readRaw()!==savedRaw){
      reloadProgress()
      return false
    }
    const data=Trainer.encode(next)
-   if(data!==savedRaw)localStorage.setItem(progressKey,data)
+   if(data!==savedRaw){
+     if(family)family.save(data)
+     else localStorage.setItem(progressKey,data)
+   }
    savedRaw=data
- }catch{temporary()}
+ }catch{temporary();return !family}
  return true
 }
 window.addEventListener('storage',event=>{
@@ -145,7 +82,10 @@ window.addEventListener('storage',event=>{
 })
 window.addEventListener('pageshow',reloadProgress)
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden)mic.onWait()
+ if(document.hidden){
+   mic.onWait()
+   if(state.tab==='play'&&!locked){pauseClock();saveProgress(state)}
+ }else if(state.tab==='play'&&!locked){reloadProgress();startClock()}
  else {reloadProgress();if(state.tab==='intro')select(state.t)}
 })
 mic.canAnswer=()=>!locked&&state.tab==='play'&&!draft
@@ -154,30 +94,83 @@ if(!mic.available){
  $('#manual').hidden=$('#home').hidden=$('#start svg').hidden=true
  $('#privacy').textContent='本地预览 · 点数字回答'
 }
-$('#roster').innerHTML=types.map((type,i)=>
- '<button class="buddy" title="'+type.skill+' · '+type.name+'">'+art(i)+'<span>0</span></button>'
+// Use the same silhouettes on the carrying pole and in the tiny counters.
+$('#roster').innerHTML=types.map((_,i)=>
+ '<button class="buddy"><div class="stock">'+art(i)+'<span>0</span></div>'+
+ '<div class="loot" hidden>'+treasure(i)+'<b></b></div></button>'
 ).join('')
 const badges=[...document.querySelectorAll('.buddy')]
-function updateCount(i,num){
- const badge=badges[i], type=types[i]
- const counter=badge.querySelector('span')
- counter.classList.toggle('long',num>=100)
- counter.textContent=num
- badge.setAttribute('aria-label',type.skill+'，'+type.name+' '+num+' 只')
+function updateCount(i,total,incoming=0){
+ const badge=badges[i], type=types[i], prize=Trainer.treasures[i]
+ const {buddies,items}=Trainer.stock(i,state.groups[i],total)
+ const num=buddies+incoming
+ badge.querySelector('span').textContent=num
+ const loot=badge.querySelector('.loot')
+ loot.hidden=!items
+ loot.querySelector('b').textContent=items
+ badge.title=type.skill+' · '+prize.cost+' 只'+type.name+'换 1 个'+prize.name
+ badge.setAttribute('aria-label',badge.title+'，已有 '+num+' 只，宝物 '+items+' 个')
 }
 const rangeSelect=$('#range'),dailyButton=$('#daily')
 const dailyNames=['数感热身','口算练习','巩固一下']
 function todayInfo(){
  return state.daily?.day===Trainer.day(Date.now())?state.daily:null
 }
+const clockText=seconds=>[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':')
+let anchor=null, tick, finishText=''
+function updateClock(){
+ const r=Trainer.current(state)
+ const elapsed=(r.usedMs||0)+(anchor===null?0:performance.now()-anchor)
+ const limit=Trainer.goal(state).seconds
+ const clock=$('#clock')
+ clock.querySelector('strong').textContent=clockText(Math.floor(elapsed/1000))
+ clock.querySelector('small').textContent=limit?' / '+clockText(limit):''
+ clock.querySelector('div').hidden=!limit
+ clock.classList.toggle('over',!!limit&&elapsed>=limit*1000)
+ if(limit)clock.querySelector('i').style.width=Math.min(100,elapsed/(limit*10))+'%'
+ $('#step').textContent=(r.slot+1)+' / '+r.plan.length
+}
+function startClock(){
+ if(anchor!==null||state.tab!=='play'||document.hidden)return
+ anchor=performance.now()
+ updateClock()
+ tick=setInterval(updateClock,250)
+}
+function pauseClock(){
+ clearInterval(tick)
+ if(anchor!==null&&state.tab==='play'){
+   const r=Trainer.current(state)
+   r.usedMs=(r.usedMs||0)+Math.round(performance.now()-anchor)
+ }
+ anchor=null
+}
+function activeMode(){
+ return state.today&&todayInfo()?.round===3?{...state,today:false}:state
+}
+const seconds=ms=>ms==null?'—':(ms/1000).toFixed(2)+' 秒'
 function select(t){
  const info=todayInfo(),done=info?.round||0
  const daily=state.today&&done<3
  const playing=state.tab==='play'
  const focus=playing?question(state).t:daily?-1:state.focus||t
- badges.forEach((badge,i)=>badge.setAttribute('aria-pressed',state.mixed&&!playing?i===2||i===3:i===focus))
+ badges.forEach((badge,i)=>badge.setAttribute('aria-pressed',(state.mixed||state.focus===4)&&!playing?i===2||i===3:i===focus))
  const group=daily?info:state.mixed||state.focus?Trainer.current(state):Trainer.single(state)
- const name=daily?dailyNames[done]:state.mixed?'练加减':state.focus===2?'进位加':state.focus===3?'退位减':prompts[t]
+ const name=daily?dailyNames[done]:state.focus===4?'速算':state.mixed?'练加减':state.focus===2?'进位加':state.focus===3?'退位减':prompts[t]
+ const speed=state.focus===4, run=group?.lastRun
+ const settings=Trainer.goal(activeMode())
+ const length=group?.plan.length||settings.size
+ const toggle=$('#length')
+ toggle.textContent=length+' 题 · '+(settings.seconds?clockText(settings.seconds):'不限时')
+ toggle.setAttribute('aria-label',name+'，'+toggle.textContent+'，设置题数和目标用时')
+ const score=$('#score')
+ score.hidden=!speed&&!finishText
+ score.textContent=finishText
+ if(speed){
+   const best=group?.best?'最佳 '+seconds(group.best):'独立答对 '+Math.ceil(length*.9)+' 题可上榜'
+   const label=run?.record?'新纪录 ＋1 · ':run&&!run.eligible&&run.solo>=Math.ceil((run.length||10)*.9)?'计时不全 · ':''
+   score.textContent=finishText?finishText+(run?.record?' · 新纪录':' · '+seconds(run?.avg)+'/题'):
+     run?label+run.solo+'/'+(run.length||10)+' · 平均 '+seconds(run.avg)+(group.best?' · '+best:''):'加减混合 · '+best
+ }
  $('#focus').value=String(state.focus)
  $('.drill').classList.toggle('selected',!!state.focus)
  $('#mixed').setAttribute('aria-pressed',String(state.mixed))
@@ -194,7 +187,36 @@ function select(t){
 function setMode(next){
  if(locked||state.tab!=='intro'||!saveProgress(next))return
  state=next
+ finishText=''
  select(state.t)
+}
+const goals=$('#goals')
+let editSnapshot
+for(const n of Trainer.sizes)$('#size').add(new Option(n+' 题',n))
+function setTarget(secs){
+ $('#minutes').value=Math.floor(secs/60)
+ $('#seconds').value=secs%60
+}
+for(const b of document.querySelectorAll('#presets button'))b.onclick=()=>setTarget(Number(b.value))
+$('#length').onclick=()=>{
+ if(locked||state.tab!=='intro')return
+ const mode=activeMode(),current=Trainer.current(mode)
+ const settings=Trainer.goal(mode)
+ editSnapshot=savedRaw
+ $('#goalTitle').textContent=mode.today?'今日练习':$('#start span').textContent.replace(/^继续/,'')
+ $('#size').value=settings.size
+ setTarget(settings.seconds)
+ $('#goalNote').textContent=(current?.plan.length?'已开始的这轮保留原题数，新题数下轮生效。':'')+'到时提醒，可以继续答完。'
+ goals.showModal()
+}
+$('#dismissGoal').onclick=()=>goals.close()
+$('#goalForm').onsubmit=event=>{
+ event.preventDefault()
+ goals.close()
+ if(editSnapshot!==savedRaw)return
+ const size=Number($('#size').value),seconds=Number($('#minutes').value)*60+Number($('#seconds').value)
+ const key=Trainer.goalKey(activeMode())
+ setMode({...state,goals:{...state.goals,[key]:{size,seconds}}})
 }
 rangeSelect.onchange=()=>setMode(transition(state,'range'+rangeSelect.value))
 dailyButton.onclick=()=>setMode({...state,focus:0,mixed:false,today:!state.today,daily:todayInfo()||Trainer.newDay()})
@@ -241,19 +263,8 @@ function aid(t,q,{cue,again}){
  if(t===3)return dots(q.a-q.b,q.b,'removed')
  if(t===4)return dots(q.a,10-q.a,'missing')
 }
-function equation(q,solved){
- const strokes={
-  '+':'M10 40H60M35 15V65','−':'M10 40H60','=':'M10 26H60M10 54H60',
-  '?':'M11 20C12 -4 60 -3 59 20C58 37 35 33 35 50M35 73V73.2'
- }
- return q.expression.map(n=>{
-   if(typeof n==='number')return '<span>'+n+'</span>'
-   const mark='<svg viewBox="0 -5 70 90" aria-hidden="true"><path d="'+strokes[n]+'"/></svg>'
-   return n==='?'?'<span class="blank">'+(solved?q.answer:mark)+'</span>':mark
- }).join('')
-}
 function multi(){
- return state.mixed||Trainer.answerLimit(state)>10
+ return state.mixed||state.focus===4||Trainer.answerLimit(state)>10
 }
 function drawQuestion(solved=false,praise=''){
  clearTimeout(hideTimer)
@@ -273,12 +284,13 @@ function drawQuestion(solved=false,praise=''){
    middle.innerHTML=aid(t,q,group)
    middle.setAttribute('aria-label','计算提示 '+middle.textContent)
  }else{
-   middle.setAttribute('aria-label','完成 '+progress+' 题，共 5 题')
-   middle.innerHTML=Array.from({length:5},(_,i)=>
+   middle.setAttribute('aria-label','完成 '+progress+' 题，共 '+group.plan.length+' 题')
+   middle.innerHTML=group.plan.length>10?'<div class="trail"><i style="width:'+100*progress/group.plan.length+'%"></i></div>':Array.from({length:group.plan.length},(_,i)=>
      '<i class="'+(i<progress?'done':i===progress?'now':'')+'"></i>').join('')
  }
 }
 function draw(){
+ startClock()
  clearTimeout(hideTimer)
  const playing=state.tab==='play'
  stage.className=playing?'playing':''
@@ -303,6 +315,8 @@ function draw(){
 function act(action){
  if(locked)return
  mic.cancel()
+ pauseClock()
+ finishText=''
  const next=transition(state,action)
  if(!saveProgress(next))return
  state=next
@@ -320,11 +334,45 @@ badges.forEach((badge,i)=>{
 })
 $('#history').onclick=()=>{
  if(locked)return
+ if(family)void family.sync()
  showReport(state)
  $('#journal').showModal()
  $('#journal').scrollTop=0
 }
 $('#dismiss').onclick=()=>$('#journal').close()
+const rewards=$('#rewards')
+function requestReset(){
+ if(locked||state.tab!=='intro'||rewards.open)return
+ reloadProgress()
+ $('#journal').close()
+ const snapshot=savedRaw
+ let buddies=0,items=0
+ state.groups.forEach((g,i)=>{
+   const stock=Trainer.stock(i,g)
+   buddies+=stock.buddies
+   items+=stock.items
+ })
+ const confirm=$('#confirmReset')
+ const status=$('#balance')
+ confirm.disabled=!$('#temporary').hidden||!(buddies||items)
+ status.textContent=!$('#temporary').hidden?'无法读取存档，未清空。':
+   buddies||items?'将清空 '+buddies+' 个伙伴和 '+items+' 件宝物。':'伙伴和宝物已经是零。'
+ confirm.onclick=()=>{
+   const next=Trainer.clearRewards(state)
+   if(snapshot!==savedRaw||!saveProgress(next)||!$('#temporary').hidden){
+     status.textContent='存档有变化或无法保存，未清空。请刷新后重试。'
+     confirm.disabled=true
+     return
+   }
+   state=next
+   badges.forEach((_,i)=>updateCount(i,state.groups[i].count))
+   rewards.close()
+   draw()
+ }
+ rewards.showModal()
+}
+$('#resetRewards').onclick=requestReset
+$('#cancelReset').onclick=()=>rewards.close()
 function startRound(spoken){
  if(locked||state.tab!=='intro')return
  const daily=state.today&&todayInfo()?.round!==3
@@ -350,7 +398,7 @@ async function arrive(i,t,total){
  const target=badges[t].querySelector('svg'), box=target.getBoundingClientRect()
  const [tx,ty]=center(box), [cx,cy]=center(apple.getBoundingClientRect())
  const offset=i-(total-1)/2, side=offset<0?-1:1
- const x=cx+offset*size*1.04
+ const x=cx+offset*Math.min(size*1.04,(area.width-size)/(total-1))
  const y=Math.min(area.bottom-size*.66,cy+Math.min(area.width*.17,area.height*.17)+size*.7)
  guest.style.left=x-size/2-area.left+'px'
  guest.style.top=y-rect.height/2-area.top+'px'
@@ -376,25 +424,60 @@ async function arrive(i,t,total){
  await guest.animate(frames,{duration:1160,delay:i*265,fill:'forwards'}).finished
  guest.remove()
  const counter=badges[t].querySelector('span')
- updateCount(t,state.groups[t].count-total+i+1)
+ updateCount(t,state.groups[t].count-total,i+1)
  target.animate([{transform:'scale(1)'},{transform:'scale(1.38) rotate(9deg)'},{transform:'scale(1)'}],{duration:245})
  await counter.animate([{transform:'translateY(4px)',color:'var(--mint)'},
    {transform:'translateY(-5px) scale(1.35)',color:'var(--mint)'},{transform:'translateY(0)'}],
    {duration:255,easing:'ease-out'}).finished
 }
+function porter(t,right){
+ const color=['#4b91ed','#64677a','#ff5045','#a551b8','#ffda33'][t]
+ const flip=(t===0||t===4)!==right
+ return '<div class="porter" style="--coat:'+color+';--face:'+(flip?-1:1)+'">'+
+   '<i class="footstep"></i><i class="footstep"></i><i class="coat"></i>'+
+   art(t)+'<i class="grip"></i></div>'
+}
+async function deliver(t,total){
+ const tray=$('#guests'), parcel=document.createElement('div')
+ parcel.className='delivery'
+ parcel.innerHTML=porter(t,false)+'<div class="cargo">'+treasure(t)+'</div>'+porter(t,true)
+ tray.append(parcel)
+ const badge=badges[t], loot=badge.querySelector('.loot')
+ try{
+   const w=tray.clientWidth, size=parcel.offsetWidth
+   const at=x=>'translateX('+x+'px)'
+   const middle=(w-size)/2
+   await parcel.animate([
+     {transform:at(-size),offset:0,easing:'ease-out'},
+     {transform:at(middle-size*.09),offset:.4},
+     {transform:at(middle+size*.09),offset:.6,easing:'ease-in'},
+     {transform:at(w),offset:1}
+   ],{duration:2300,fill:'forwards'}).finished
+   updateCount(t,total)
+   await loot.animate([{transform:'scale(.6)',opacity:0},{transform:'scale(1.3)',offset:.6},
+     {transform:'scale(1)',opacity:1}],{duration:360}).finished
+ }finally{parcel.remove()}
+}
 async function collect(){
  const {earnedBy:t,reward,groups}=state
+ const total=groups[t].count, after=Trainer.stock(t,groups[t])
+ const exchanged=after.items>Trainer.stock(t,groups[t],total-reward).items
  stage.className='joining'
  $('#play').hidden=true
  $('#launch').hidden=false
- if(!reduceMotion.matches){
-   await Promise.all(Array.from({length:reward},(_,i)=>arrive(i,t,reward)))
+ try{
+   if(!reduceMotion.matches&&!document.hidden){
+     await Promise.all(Array.from({length:reward},(_,i)=>arrive(i,t,reward)))
+     if(exchanged&&!document.hidden)await deliver(t,total)
+   }
+   $('#notice').textContent=exchanged?Trainer.treasures[t].name+' 加一，共 '+after.items+' 个，剩下 '+after.buddies+' 只'+types[t].name:
+     reward+' 只'+types[t].name+'加入，现在有 '+after.buddies+' 只'
+   await wait(250)
+ }finally{
+   updateCount(t,total)
+   state=transition(state,'back')
+   draw()
  }
- updateCount(t,groups[t].count)
- $('#notice').textContent=reward+' 只'+types[t].name+'加入，现在有 '+groups[t].count+' 只'
- await wait(250)
- state=transition(state,'back')
- draw()
 }
 let draft='',draftAt=null,heardOnce=false,oneTimer
 function resetInput(){
@@ -424,7 +507,12 @@ async function answer(digit,spoken=false,time=performance.now()){
  }
  mic.cancel()
  const elapsed=since===null||time===null?null:time-since
+ pauseClock()
  const next=transition(state,digit,elapsed)
+ if(next.tab==='end'){
+   const r=Trainer.current(state),target=Trainer.goal(state).seconds
+   finishText=r.plan.length+' 题 · '+clockText(Math.ceil(r.usedMs/1000))+(target?(r.usedMs<=target*1000?' · 达标！':' · 完成啦'):'')
+ }
  // Commit the completed question and its reward before feedback or animation.
  if(!saveProgress(next))return
  resetInput()
@@ -445,7 +533,7 @@ async function answer(digit,spoken=false,time=performance.now()){
  apple.className='happy '+next.effect
  drawQuestion(true,next.msg)
  $('#notice').textContent=next.msg
- await wait(next.effect==='happy'?350:next.effect==='solved'?520:650)
+ await wait(state.focus===4?105:next.effect==='happy'?350:next.effect==='solved'?520:650)
  state=next
  try{
    if(state.tab==='end')await collect()
@@ -524,3 +612,37 @@ document.addEventListener('keydown',event=>{
  if(event.key==='Enter'&&draft){event.preventDefault();submit()}
 })
 draw()
+function checkReset(){
+ if(new URLSearchParams(location.search).get('rewards')==='reset'){
+   requestReset()
+   window.history.replaceState(null,'',location.pathname)
+ }
+}
+async function connectFamily(){
+ const loading=$('#loading')
+ if(!loading.open)loading.showModal()
+ $('#retrySync').hidden=true
+ await family.sync()
+ try{
+   if(family.ready()&&!family.importing()&&$('#temporary').hidden){
+     reloadProgress()
+     loading.close()
+     checkReset()
+     return
+   }
+ }catch{temporary()}
+ $('#retrySync').hidden=false
+}
+if(family){
+ $('#scope').textContent='会清空所有已配对设备的家庭奖励。'
+ $('#loading').oncancel=e=>e.preventDefault()
+ $('#retrySync').onclick=connectFamily
+ const poll=()=>{
+   if(!document.hidden&&!$('#loading').open&&!locked&&(state.tab==='intro'||family.pending()))void family.sync()
+ }
+ window.addEventListener('online',poll)
+ window.addEventListener('pageshow',poll)
+ document.addEventListener('visibilitychange',poll)
+ setInterval(poll,15000)
+ void connectFamily()
+}else checkReset()

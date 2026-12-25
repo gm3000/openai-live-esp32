@@ -10,7 +10,7 @@
 <body>
 <svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs><image id="sheet" width="1408" height="1536" href="companions.png"/></defs></svg>
 <main aria-label="小苹果口算练习">
- <nav id="roster" aria-label="选择题型和查看伙伴数量"></nav>
+ <nav id="roster" aria-label="选择题型和查看伙伴与宝物数量"></nav>
  <section id="stage">
   <div id="apple" aria-hidden="true">
    <svg id="face" viewBox="0 0 720 370" fill="#fff8eb">
@@ -33,13 +33,14 @@
    </svg>
   </div>
   <div id="launch">
+   <div id="score" role="status" hidden></div>
    <div class="modes">
     <button id="daily" aria-pressed="false">
      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
      <span>今日练习</span><b>0/3</b>
     </button>
     <button id="mixed" aria-label="加减混合" aria-pressed="false"><span>加减</span>混合</button>
-    <label class="scope drill"><select id="focus" aria-label="专项练习"><option value="0">专项</option><option value="2">进位加</option><option value="3">退位减</option></select></label>
+    <label class="scope drill"><select id="focus" aria-label="专项练习"><option value="0">专项</option><option value="4">速算</option><option value="2">进位加</option><option value="3">退位减</option></select></label>
     <label class="scope"><select id="range" aria-label="加减法中每个数的范围"><option value="10">10 以内</option><option value="20">20 以内</option><option value="100">100 以内</option></select></label>
    </div>
    <div class="choices">
@@ -48,13 +49,20 @@
     <button id="manual" aria-label="只点数字，不开麦" title="点数字练习"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6.5 9h.1m3.5 0h.1m3.5 0h.1m3.5 0h.1M6.5 12h.1m3.5 0h.1m3.5 0h.1m3.5 0h.1M9 15h6"/></svg></button>
    </div>
    <div class="foot">
-    <p id="privacy" title="语音只发给家中 Mac mini">家中识别 · 五题关麦</p>
+    <a href="battle.html" id="battleLink"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 3l6 2 16 19-3 3L5 11ZM3 27l7-7m-5-2 8 8m6 0 8-8M21 5l6-2-2 8-6 5-4-4Z"/></svg>对战</a>
+    <p id="privacy" title="语音只发给家中 Mac mini">家中识别</p>
+    <button id="length" title="设置题数和目标用时" aria-haspopup="dialog"></button>
     <button id="history" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19v-4m5 4v-8m5 8v-5m5 5V6"/></svg>成长记录</button>
    </div>
+   <p id="syncWarning" role="status" hidden></p>
    <p id="temporary" role="status" hidden>本次练习暂时无法保存</p>
   </div>
   <div id="play" hidden>
-   <button id="mic" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg><span aria-live="polite">开麦答题</span></button>
+   <div id="pace">
+    <div id="clock" role="timer"><strong>00:00</strong><small></small><div hidden><i></i></div></div>
+    <button id="mic" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg><span aria-live="polite">开麦答题</span></button>
+    <span id="step"></span>
+   </div>
    <button id="problem" aria-live="polite"></button>
    <div id="tools">
     <button id="back" aria-label="回到小苹果" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5L3 12L10 19M3 12H21"/></svg></button>
@@ -67,15 +75,39 @@
  <div id="guests" aria-hidden="true"></div>
  <div id="notice" role="status"></div>
 </main>
+<dialog id="goals" aria-labelledby="goalTitle">
+ <form id="goalForm">
+  <h2 id="goalTitle"></h2>
+  <label>每轮题数<select id="size"></select></label>
+  <div class="duration">目标用时
+   <input id="minutes" aria-label="分钟" required type="number" inputmode="numeric" min="0" max="59"> 分
+   <input id="seconds" aria-label="秒" required type="number" inputmode="numeric" min="0" max="59"> 秒
+  </div>
+  <div id="presets"><button type="button" value="0">不限时</button><button type="button" value="60">1 分</button><button type="button" value="180">3 分</button><button type="button" value="300">5 分</button></div>
+  <p id="goalNote"></p>
+  <footer><button type="button" id="dismissGoal">取消</button><button id="applyGoal">保存</button></footer>
+ </form>
+</dialog>
+<dialog id="loading"><p id="connection">正在同步学习记录…</p><button id="retrySync" hidden>重新连接</button></dialog>
 <dialog id="journal" aria-labelledby="journal-title">
  <header>
   <div><h1 id="journal-title">成长记录</h1><p id="location">仅保存在这个浏览器</p></div>
   <button id="dismiss" aria-label="关闭记录" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
  </header>
  <div id="report"></div>
+ <button id="resetRewards">清空奖励</button>
+</dialog>
+<dialog id="rewards" aria-labelledby="rewardsTitle">
+ <h2 id="rewardsTitle">清空奖励？</h2>
+ <p id="balance"></p>
+ <p><span id="scope">仅影响这个浏览器。</span>学习记录、未完成的练习和速算成绩都会保留。</p>
+ <footer><button id="cancelReset" autofocus>取消</button><button id="confirmReset">清空奖励</button></footer>
 </dialog>
 <script src="trainer.js"></script>
+<script src="duel.js"></script>
 <script src="journal.js"></script>
 <script src="voice.js"></script>
+<script src="progress.js"></script>
+<script src="art.js"></script>
 <script src="practice.js"></script>
 </body></html>

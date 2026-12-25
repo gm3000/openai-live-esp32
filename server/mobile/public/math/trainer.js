@@ -8,6 +8,27 @@ const Trainer=(()=>{
     {name:'满满',skill:'凑十',intro:[7,5,4,8,2]}
   ]
   const ranges=[10,20,100]
+  // Keep the lifetime count for validating progress. The inventory is derived,
+  // so reloading during delivery never deducts or awards a second time.
+  const treasures=[
+    {name:'海蓝宝石',cost:12},
+    {name:'月亮石',cost:9},
+    {name:'金苹果',cost:15},
+    {name:'紫水晶',cost:15},
+    {name:'星星勋章',cost:9}
+  ]
+  // Lifetime counts validate completed rounds. Only spendable rewards restart.
+  function clearRewards(s){
+    return {...s,reward:0,groups:s.groups.map(g=>({...g,legacy:0,rewardBase:g.count}))}
+  }
+  function stock(t,g,total=g.count){
+    return inventory(t,total-(g.rewardBase??0),g.legacy)
+  }
+  function inventory(t,total,legacy=0){
+    const {cost}=treasures[t]
+    const available=total-legacy*6
+    return {buddies:available%cost,items:legacy+Math.floor(available/cost)}
+  }
   const starts={
     20:[null,[[12,5],[14,3],[15,8],[18,6],[20,9]],
       [[8,5],[9,7],[6,4],[12,3],[14,11]],[[14,6],[19,5],[12,7],[20,4],[17,9]]],
@@ -61,9 +82,16 @@ const Trainer=(()=>{
     return {...round(),day:day(now),limit:10}
   }
   function fresh(){
-    return {tab:'intro',t:2,range:10,today:false,daily:null,mixed:false,mixes:{},focus:0,drills:{},reward:0,days:{},recent:[],
-      groups:types.map(()=>({...round(),count:0,wide:{},dailyN:0,dailyCount:0,stats:{}}))}
+    return {tab:'intro',t:2,range:10,length:10,today:false,daily:null,mixed:false,mixes:{},focus:0,drills:{},reward:0,days:{},recent:[],
+      groups:types.map(()=>({...round(),count:0,legacy:0,wide:{},dailyN:0,dailyCount:0,stats:{}}))}
   }
+  const sizes=Array.from({length:20},(_,i)=>(i+1)*5)
+  const goalKey=s=>s.today?'daily':s.mixed?'mixed':s.focus?'focus'+s.focus:'pick'+s.t
+  function goal(s){
+    const size=s.focus===4?10:s.mixed||!s.today&&!s.focus&&[2,3].includes(s.t)?s.length:5
+    return s.goals?.[goalKey(s)]??{size,seconds:0}
+  }
+  const balanced=plan=>Math.abs(2*plan.filter(id=>id.startsWith('2|')).length-plan.length)<=1
   function single(s,t=s.t){
     const g=s.groups[t]
     return width(t,s.range)===10?g:g.wide[s.range]
@@ -88,7 +116,7 @@ const Trainer=(()=>{
     return {first:step,rest:b-step}
   }
   // The saved dailyN / dailyCount fields track work outside the single-skill rounds.
-  const played=g=>[g,...Object.values(g.wide)].reduce((n,r)=>n+r.round*5+r.slot,g.dailyN)
+  const played=g=>[g,...Object.values(g.wide)].reduce((n,r)=>n+(r.round+(r.long||0)+(r.blocks||0))*5+r.slot,g.dailyN)
   const code=q=>q.t+'|'+q.id
   function dailyFact(key,range){
     if(typeof key!=='string'||!(/^[0-4]\|/.test(key)))return
@@ -108,7 +136,7 @@ const Trainer=(()=>{
   // Pick the best eligible prompt in one pass, even for 100以内.
   function choose(s,t,limit,slot,chosen,now,special=false){
     const g=s.groups[t],n=played(g),r=width(t,limit)===10?g:g.wide[limit]
-    const adaptive=special?current(s):s.mixed?s.mixes[limit]:null
+    const adaptive=special||s.focus===4?current(s):s.mixed?s.mixes[limit]:null
     const target=adaptive?.band??r.band
     const band=chosen.length?target:Math.max(0,target-1)
     // Include a larger sum in a later new slot without displacing due reviews.
@@ -132,17 +160,21 @@ const Trainer=(()=>{
       const candidate=priority*(n+20)+order
       if(candidate<score){score=candidate;best=q}
     }
+    // Small decks (e.g. nine complements to ten) can cycle in a long round.
+    if(!best&&chosen.length>5)return choose(s,t,limit,slot,chosen.slice(-5),now,special)
     return best
   }
   function plan(s,t,now){
     const r=single(s,t),limit=width(t,s.range)
+    const chosen=[]
     if(!r.round){
       const intro=limit===10?types[t].intro:starts[limit][t]
       const first=intro.map(v=>Array.isArray(v)?fact(t,...v):fact(t,v))
-      if(!first.some(q=>s.groups[t].stats[q.id]))return first.map(q=>q.id)
+      if(!first.some(q=>s.groups[t].stats[q.id]))chosen.push(...first)
     }
-    const chosen=[]
-    for(const slot of ['new','review','new','new','review']){
+    const length=goal(s).size
+    while(chosen.length<length){
+      const slot=[1,4].includes(chosen.length%5)?'review':'new'
       chosen.push(choose(s,t,s.range,slot,chosen,now))
     }
     return chosen.map(q=>q.id)
@@ -151,16 +183,29 @@ const Trainer=(()=>{
     // Alternate the extra question and the reward between the two teams.
     const n=current(s).round,a=2+n%2,b=5-a
     const order=n%4<2?[a,b,b,a,a]:[a,b,a,a,b]
+    const length=goal(s).size
+    order.push(b,a,b,b,a)
+    while(order.length<length)order.push(...order.slice(0,10))
+    order.length=length
+    if(s.focus===4){
+      for(let i=order.length-1;i>0;i--){
+        const j=Math.floor(Math.random()*(i+1))
+        const tmp=order[i]
+        order[i]=order[j]
+        order[j]=tmp
+      }
+    }
     const selected=[]
     for(const t of order){
       const seen=selected.filter(q=>q.t===t).length
-      selected.push(choose(s,t,s.range,seen===1?'review':'new',selected,now))
+      selected.push(choose(s,t,s.range,seen===1||seen===4?'review':'new',selected,now))
     }
     return selected.map(code)
   }
   function drillPlan(s,now){
     const chosen=[]
-    for(const slot of ['new','review','new','new','review']){
+    while(chosen.length<goal(s).size){
+      const slot=[1,4].includes(chosen.length%5)?'review':'new'
       chosen.push(choose(s,s.focus,s.range,slot,chosen,now,true))
     }
     return chosen.map(code)
@@ -191,8 +236,9 @@ const Trainer=(()=>{
     const needs=t=>pending.filter(item=>item.q.t===t).length
     const harder=needs(2)>needs(3)?2:3
     const order=[[0,1,4,2,3],[harder,5-harder,harder,1,5-harder],[4,2,3,1,0]][r.round]
-    for(const t of order){
-      if(selected.length===5)break
+    const initial=selected.length
+    while(selected.length<goal(s).size){
+      const t=order[(selected.length-initial)%order.length]
       const slot=selected.length===1?'review':r.round===2?'spaced':'new'
       selected.push(choose(s,t,r.limit,slot,selected,now))
     }
@@ -203,6 +249,10 @@ const Trainer=(()=>{
     const solo=!r.help
     const timed=solo&&Number.isFinite(elapsed)&&elapsed>=0&&elapsed<=30000
     const ms=timed?Math.round(elapsed):0
+    if(s.focus===4){
+      if(solo)r.run.solo++
+      if(timed&&ms>0){r.run.ms+=ms;r.run.timed++}
+    }
     const previous=old?.level||0
     const weak=!solo?'help':!timed?(old?.weak||''):ms>slowMs?'slow':''
     const level=weak?0:timed?Math.min(3,previous+1):previous
@@ -232,6 +282,12 @@ const Trainer=(()=>{
     for(const key of Object.keys(s.days))if(+key<today-6||+key>today)delete s.days[key]
     return improved?'breakthrough':mastered?'mastered':''
   }
+  // Keep battle attempts out of unfinished sets, speed records and round bonuses.
+  function recordBattle(s,answers,now){
+    const batch={...s,mixed:true,focus:0}
+    for(const {q,ok,ms} of answers)record(batch,{help:!ok},q,ms,now)
+    s.recent=batch.recent
+  }
   function transition(prev,action,elapsed=null,now=Date.now()){
     const s=JSON.parse(JSON.stringify(prev))
     s.msg='';s.effect=''
@@ -242,10 +298,13 @@ const Trainer=(()=>{
       s.range=limit
       return s
     }
-    if(action==='focus2'||action==='focus3'){
+    if(action==='focus2'||action==='focus3'||action==='focus4'){
       s.focus=Number(action.at(-1));s.today=false;s.mixed=false
       const r=s.drills[drillKey(s)]??=round()
-      if(!r.plan.length)r.plan=drillPlan(s,now)
+      if(!r.plan.length){
+        r.plan=s.focus===4?mixedPlan(s,now):drillPlan(s,now)
+        if(s.focus===4)r.run={solo:0,timed:0,ms:0}
+      }
       s.tab='play';s.reward=0
       return s
     }
@@ -263,7 +322,7 @@ const Trainer=(()=>{
       if(r.round===3)return s
       if(!r.plan.length){
         r.limit=s.range
-        s.mixed=false;s.focus=0
+        s.today=true;s.mixed=false;s.focus=0
         r.plan=dailyPlan(s,now)
       }
       s.today=true;s.mixed=false;s.focus=0;s.tab='play';s.reward=0
@@ -290,28 +349,42 @@ const Trainer=(()=>{
       return s
     }
     const milestone=record(s,r,q,elapsed,now)
+    const length=r.plan.length
     r.streak=r.help?0:r.streak+1
-    s.effect=milestone||(r.streak===5?'perfect':r.streak===3?'streak':r.help?'solved':'happy')
+    s.effect=milestone||(r.streak===length?'perfect':r.streak===3?'streak':r.help?'solved':'happy')
     s.msg={mastered:'学会新题啦',breakthrough:'这题会啦',perfect:'全对啦',streak:'连对三题',solved:'算出来啦',happy:'答对啦'}[s.effect]
     r.help=false;r.again=false;r.cue=''
-    if(++r.slot===5){
+    if(++r.slot===length){
+      if(!shared(s)&&length===10&&[2,3].includes(s.t))r.long=(r.long||0)+1
+      else if(!shared(s)&&length>5)r.blocks=(r.blocks||0)+length/5-1
       if(!s.today){
         const stats=r.plan.map(id=>shared(s)?s.groups[id[0]].stats[id.slice(2)]:s.groups[s.t].stats[id])
-        if(stats.filter(v=>v.level>0).length>=4)r.band=Math.min(2,r.band+1)
-        if(stats.filter(v=>v.weak).length>=3)r.band=Math.max(0,r.band-1)
+        if(stats.filter(v=>v.level>0).length>=length*.8)r.band=Math.min(2,r.band+1)
+        if(stats.filter(v=>v.weak).length>=length*.6)r.band=Math.max(0,r.band-1)
       }
       s.earnedBy=shared(s)?+r.plan[0][0]:s.t
       const team=s.groups[s.earnedBy]
-      s.reward=r.bonus||r.streak===5?3:2
+      s.reward=r.bonus||r.streak===length?3:2
+      if(s.focus===4){
+        const {solo,timed,ms}=r.run
+        const avg=timed?Math.round(ms/timed):null
+        const eligible=solo>=Math.ceil(length*.9)&&timed===solo
+        const record=eligible&&!!r.best&&avg<r.best
+        if(eligible&&(!r.best||record))r.best=avg
+        if(record)s.reward++
+        r.lastRun={solo,timed,avg,eligible,record,length}
+        delete r.run
+      }
       team.count+=s.reward
       if(shared(s))team.dailyCount+=s.reward
+      delete r.usedMs
       r.slot=0;r.plan=[];r.round++;r.streak=0;r.bonus=false
       s.tab='end'
     }
     return s
   }
-  function encode({t,range,today,daily,mixed,mixes,focus,drills,days,groups,recent}){
-    return JSON.stringify({t,range,today,daily,mixed,mixes,focus,drills,days,groups,recent})
+  function encode({t,range,length,goals,today,daily,mixed,mixes,focus,drills,days,groups,recent,battles}){
+    return JSON.stringify({t,range,length,goals,today,daily,mixed,mixes,focus,drills,days,groups,recent,battles})
   }
   function decode(raw){
     const s=fresh()
@@ -323,14 +396,27 @@ const Trainer=(()=>{
       check([c.n,c.solo,c.ms,c.timed].every(nat)&&c.timed<=c.solo&&c.solo<=c.n&&c.ms<=30000*c.timed)
     }
     function validate(r,resolve){
-      check([r.round,r.slot,r.band,r.streak].every(nat)&&r.slot<5&&r.band<=2&&r.streak<=r.slot&&
+      check(r.usedMs===undefined||nat(r.usedMs))
+      check([r.round,r.slot,r.band,r.streak].every(nat)&&r.slot<100&&r.band<=2&&r.streak<=r.slot&&
         typeof r.help==='boolean'&&typeof r.bonus==='boolean')
-      check(Array.isArray(r.plan)&&(r.plan.length===5||!r.plan.length&&!r.slot&&!r.help)&&
-        new Set(r.plan).size===r.plan.length&&r.plan.every(resolve))
+      check(Array.isArray(r.plan)&&(sizes.includes(r.plan.length)&&r.slot<r.plan.length||!r.plan.length&&!r.slot&&!r.help)&&
+        new Set(r.plan.slice(0,5)).size===Math.min(5,r.plan.length)&&r.plan.every(resolve)&&r.plan.every((x,i)=>!i||r.plan[i-1]!==x))
     }
     check(nat(saved.t)&&saved.t<types.length&&Array.isArray(saved.groups)&&saved.groups.length===types.length)
     check(Object.getPrototypeOf(saved.days)===Object.prototype&&Object.keys(saved.days).length<=7)
     for(const [key,d] of Object.entries(saved.days)){check(nat(+key));counters(d)}
+    if(saved.length===undefined){
+      // Preserve awards earned at the original six-partner rate exactly once.
+      saved.length=10
+      saved.groups.forEach((g,t)=>{g.legacy=t===2||t===3?Math.floor(g.count/6):0})
+    }
+    check([5,10].includes(saved.length))
+    if(saved.goals!==undefined){
+      check(Object.getPrototypeOf(saved.goals)===Object.prototype)
+      for(const [key,g] of Object.entries(saved.goals)){
+        check(/^(pick[0-4]|mixed|daily|focus[234])$/.test(key)&&sizes.includes(g.size)&&nat(g.seconds)&&g.seconds<=3599)
+      }
+    }
     if(saved.range===undefined){
       // Migrate the original 17.2 snapshot in memory. Never clear a corrupt save.
       saved.range=10;saved.daily=null;saved.today=false;saved.recent=[]
@@ -340,11 +426,27 @@ const Trainer=(()=>{
     if(saved.mixed===undefined){saved.mixed=false;saved.mixes={}}
     check(typeof saved.mixed==='boolean'&&!(saved.today&&saved.mixed)&&Object.getPrototypeOf(saved.mixes)===Object.prototype)
     if(saved.focus===undefined){saved.focus=0;saved.drills={}}
-    check([0,2,3].includes(saved.focus)&&!(saved.focus&&(saved.mixed||saved.today)))
+    check([0,2,3,4].includes(saved.focus)&&!(saved.focus&&(saved.mixed||saved.today)))
     check(Object.getPrototypeOf(saved.drills)===Object.prototype)
     for(const [key,r] of Object.entries(saved.drills)){
-      check(/^[23]@(10|20|100)$/.test(key))
+      check(/^[234]@(10|20|100)$/.test(key))
       const [t,limit]=key.split('@').map(Number)
+      if(t===4){
+        if(limit>10)check(saved.groups[2].wide[limit]&&saved.groups[3].wide[limit])
+        validate(r,id=>dailyFact(id,limit)&&/^[23]\|/.test(id))
+        if(r.plan.length){
+          check(balanced(r.plan))
+          counters({...r.run,n:r.slot})
+          for(const id of r.plan.slice(0,r.slot))check(saved.groups[id[0]].stats[id.slice(2)])
+        }
+        if(r.best!==undefined)check(nat(r.best)&&r.best>0&&r.best<=30000)
+        if(r.lastRun){
+          const {solo,timed,avg,eligible,record,length=10}=r.lastRun
+          check(sizes.includes(length)&&nat(solo)&&solo<=length&&nat(timed)&&timed<=solo&&(timed?nat(avg)&&avg<=30000:avg===null))
+          check(typeof record==='boolean'&&eligible===(solo>=Math.ceil(length*.9)&&timed===solo))
+        }
+        continue
+      }
       if(limit>10)check(saved.groups[t].wide[limit])
       validate(r,id=>{
         const q=dailyFact(id,limit)
@@ -356,7 +458,7 @@ const Trainer=(()=>{
       check(ranges.includes(+key)&&String(+key)===key)
       if(+key>10)check(saved.groups[2].wide[key]&&saved.groups[3].wide[key])
       validate(r,id=>dailyFact(id,+key)&&/^[23]\|/.test(id))
-      if(r.plan.length)check([2,3].includes(r.plan.filter(id=>id.startsWith('2|')).length))
+      if(r.plan.length)check(balanced(r.plan))
       for(const id of r.plan.slice(0,r.slot))check(saved.groups[id[0]].stats[id.slice(2)])
     }
     check(Array.isArray(saved.recent)&&saved.recent.length<=2&&saved.recent.every(key=>dailyFact(key,100)))
@@ -370,9 +472,14 @@ const Trainer=(()=>{
       check(Object.getPrototypeOf(g.stats)===Object.prototype)
       if(width(t,saved.range)>10)check(g.wide[saved.range])
       if(saved.daily?.plan.length&&width(t,saved.daily.limit)>10)check(g.wide[saved.daily.limit])
+      const base=g.rewardBase===undefined?0:g.rewardBase
+      check(nat(base)&&nat(g.legacy)&&g.legacy*6<=g.count-base&&(!g.legacy||t===2||t===3))
       let rounds=0,total=0
       for(const [key,r] of [['10',g],...Object.entries(g.wide)]){
         check(key==='10'||(['20','100'].includes(key)&&width(t,100)>10))
+        const arithmetic=t===2||t===3
+        check(r.long===undefined||arithmetic&&nat(r.long)&&r.long<=r.round)
+        check(r.blocks===undefined||nat(r.blocks)&&r.blocks<=r.round*19)
         validate(r,id=>lookup(t,id,+key))
         check(r.plan.slice(0,r.slot).every(id=>g.stats[id]))
         rounds+=r.round
@@ -388,8 +495,19 @@ const Trainer=(()=>{
       }
       check(total===played(g))
     })
-    for(const key of ['t','range','today','daily','mixed','mixes','focus','drills','days','groups','recent'])s[key]=saved[key]
+    if(saved.battles!==undefined){
+      check(Array.isArray(saved.battles)&&saved.battles.length<=30)
+      check(new Set(saved.battles.map(b=>b.id)).size===saved.battles.length)
+      for(const b of saved.battles){
+        check(typeof b.id==='string'&&/^[a-f0-9]{32}$/.test(b.id)&&typeof b.win==='boolean'&&
+          [b.skill,b.which,b.team,b.correct,b.played,b.total,b.ms,b.at].every(nat)&&
+          b.skill<=5&&b.which<9&&b.team<5&&ranges.includes(b.range)&&Number.isSafeInteger(b.delta)&&
+          b.correct<=b.played&&b.played<=b.total&&b.total>=30&&b.total<=200)
+      }
+      s.battles=saved.battles
+    }
+    for(const key of ['t','range','length','goals','today','daily','mixed','mixes','focus','drills','days','groups','recent'])s[key]=saved[key]
     return s
   }
-  return {types,decks,deck,lookup,fresh,current,single,question,answerLimit,transition,encode,decode,day,newDay,slowMs,fastMs,stage,stages,crossing,bridge}
+  return {recordBattle,sizes,goal,goalKey,types,treasures,inventory,stock,clearRewards,decks,deck,lookup,fresh,current,single,question,answerLimit,transition,encode,decode,day,newDay,slowMs,fastMs,stage,stages,crossing,bridge}
 })()

@@ -1,0 +1,236 @@
+
+@font-face{font-family:Happy;src:url(../fonts/happy.ttf)}
+@font-face{font-family:Digits;src:url(../fonts/digits.ttf)}
+*{box-sizing:border-box}
+body{margin:0;background:#090d19;color:#fff9eb;font:18px Happy,system-ui;user-select:none;-webkit-user-select:none;--mint:#67efc8;--dim:#adbbd4;--gold:#ffda75}
+button{color:inherit;background:transparent;border:none;font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:enabled:hover{filter:brightness(1.17)}
+button:active:enabled{scale:.965}
+button:disabled{cursor:default}
+button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+svg{display:block;overflow:visible}
+[hidden]{display:none!important}
+#game{min-height:100svh;display:flex;flex-direction:column;position:relative;overflow:hidden;isolation:isolate;background:radial-gradient(ellipse at 17% 65%,#49357556,transparent 41%),radial-gradient(ellipse at 86% 68%,#17486d77,transparent 42%),linear-gradient(#080e1e 0%,#10182e 70%,#121d37)}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:26px 3.5% 0;z-index:8}
+.brand{display:flex;align-items:center;gap:9px;font-size:clamp(18px,1.85vw,29px);white-space:nowrap}
+.brand svg{width:1.3em;color:var(--mint)}
+nav{display:flex;align-items:center;gap:6px}
+nav button,#return,#exit,#swap{font:600 15px system-ui;color:#c4cde1;border-radius:100px;white-space:nowrap;background:#ffffff09;padding:8px 14px;border:1px solid #ffffff0c}
+nav button{padding:6px clamp(8px,1vw,18px);gap:5px}
+nav svg{width:29px;height:29px}
+nav button[aria-pressed=true]{border-color:#6bf3cf88;color:var(--mint);background:#64e8c31c}
+#actions{position:relative}
+#return,#exit{height:42px;padding:0 16px;gap:8px}
+#stars,#hills{position:absolute;inset:0;z-index:-2;pointer-events:none}
+#stars i{position:absolute;width:var(--d);height:var(--d);border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c);animation:twinkle 3s var(--l) alternate infinite ease-in-out}
+#stars i:nth-child(5n){clip-path:polygon(50% 0,63% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%);scale:2.7}
+#hills{top:auto;width:100%;height:36%;opacity:.7}
+#arena{margin:auto;display:grid;width:100%;max-width:1780px;padding:34px 2.5% 44px;grid-template-columns:1fr clamp(332px,33vw,510px) 1fr;align-items:center;position:relative;flex:1}
+.side{display:flex;align-items:center;flex-direction:column;position:relative;min-width:0}
+#team{grid-column:3;grid-row:1}
+.scene{width:min(100%,49svh,465px);aspect-ratio:1;position:relative;isolation:isolate}
+.island{position:absolute;left:1%;width:98%;bottom:-2%;z-index:-1}
+.scene:before{content:'';position:absolute;inset:-4%;background:radial-gradient(closest-side,var(--halo,#5bfac024),transparent);z-index:-2}
+#boss,#squad{position:absolute;left:9%;width:82%;bottom:24%;height:76%;transform-origin:50% 90%}
+#boss{bottom:19%}#boss svg{height:100%;width:100%;animation:breath 2.2s ease-in-out infinite;transform-origin:50% 92%}
+#boss .wing{transform-box:fill-box;transform-origin:right center;animation:flap 1.4s ease-in-out infinite alternate}
+#boss .lids{transform-origin:50% 57%;animation:blink 5.7s infinite}
+#boss .smug,#boss .pain,#boss.happy .normal,#boss.ouch .normal{display:none}
+#boss.happy .smug,#boss.ouch .pain{display:block}
+.unit{position:absolute;transform-origin:center bottom}
+.unit svg{width:100%;height:100%;animation:hop 1.7s ease-in-out var(--lag) alternate infinite;transform-origin:50% 99%}
+.unit .crown{animation:sway 1.05s ease-in-out var(--lag) alternate infinite}
+.unit:after{content:'';position:absolute;bottom:-1%;left:21%;width:58%;height:6%;background:#091e2a55;border-radius:50%;z-index:-1}
+.label{display:flex;align-items:center;gap:9px;font-size:clamp(22px,2.35vw,38px);white-space:nowrap}
+#enemy .label{color:var(--light)}
+#team .label{color:var(--mint)}
+.count{font:20px Digits;background:#111928aa;border-radius:18px;padding:4px 10px;color:var(--warm,#fff9eb)}
+.tag{margin-top:10px;min-height:32px;display:flex;align-items:center;justify-content:center;gap:6px;font:600 15px system-ui;color:var(--dim)}
+#swap{font-size:14px;background:none;padding:5px 10px}
+#swap svg{width:16px}
+#center{grid-area:1 / 2;position:relative;text-align:center;display:grid;align-content:center;justify-items:center;max-width:100%}
+#face{width:51%;max-width:202px;overflow:visible;margin-bottom:clamp(16px,3.8svh,40px);animation:float 4s ease-in-out infinite}
+#face .eyes{animation:blink 5s infinite;transform-origin:center}
+#face .joy,#face .oops,#face.good .usual,#face.bad .usual{display:none}
+#face.good .joy,#face.bad .oops{display:block}
+#ready,#play,#result{width:100%;animation:enter .32s ease-out}
+#stats{display:grid;grid-template-columns:1fr 1fr;gap:1px;border-radius:26px;overflow:hidden;background:#a3c7fc21;border:1px solid #ffffff08}
+.stat{background:#151f36;padding:clamp(13px,2.7svh,25px) 0}
+.stat div{display:flex;justify-content:center;gap:5px;color:var(--dim);font:500 15px system-ui;align-items:center;margin-bottom:6px}
+.stat svg{width:16px}
+.stat b{font:clamp(28px,2.7vw,40px) Digits}
+.stat small{margin-left:4px;font-size:18px}
+#stakes{display:flex;gap:16px;justify-content:center;align-items:center;margin:19px 0 24px;font:600 16px system-ui}
+#stakes span,#prize{display:flex;align-items:center;gap:6px}
+#stakes svg{width:30px;height:30px}
+#stakes span:first-child{color:var(--gold)}
+#stakes span:last-child{color:#ffacb3}
+.cta{min-height:56px;background:var(--mint);color:#073527;border-radius:40px;box-shadow:0 5px #249d85,0 10px 35px #67efc81a;font-size:26px;padding:0 42px}
+.cta svg{width:22px;margin-left:6px}
+#stats,.cta,#keys button{transition:filter .18s}
+#play{max-width:460px}
+#game[data-mode=play] #face{width:34%;margin-bottom:18px}
+#time{font:600 14px system-ui;display:flex;justify-content:space-between;color:var(--dim);align-items:center}
+#time b{font:18px Digits;color:var(--mint)}
+#time small{font:500 14px system-ui}
+#problem{height:clamp(80px,15svh,140px);display:flex;justify-content:center;align-items:center;font:clamp(54px,5.4vw,88px) Digits;gap:.17em}
+#problem svg{width:.60em;height:.85em;fill:none;stroke:currentColor;stroke-width:12;stroke-linecap:round}
+.blank{color:var(--mint);display:flex}
+#problem.wrong .blank{color:var(--mint)}
+/* Between the opening and result, only the equation and counters change. */
+#game[data-mode=play] *{animation:none!important;transition:none!important}
+#game[data-mode=play] .side{opacity:.68}
+#game[data-mode=play] #stars{opacity:.25}
+#game[data-mode=play] #time b{display:inline-block;min-width:2em;text-align:center;color:#c2cde1;font-variant-numeric:tabular-nums}
+#game[data-mode=play] #one.soon{color:#ffbf7c}
+#game[data-mode=play] #keys button:active{scale:1}
+#game[data-mode=play] .pips i{box-shadow:none}
+#game[data-mode=play] #problem{margin-bottom:16px}
+#keys{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+#keys button{border-radius:18px;background:#ffffff10;font:30px Digits;height:clamp(42px,7.3svh,66px)}
+#keys #erase,#keys #submit{grid-column:span 2}
+#keys #submit{background:var(--mint);color:#0c342f}
+#keys #submit:disabled{opacity:.46}
+#keys svg{width:26px;height:24px}
+#feedback{min-height:26px;color:var(--dim);font-size:18px;margin-top:14px}
+#feedback.ok{color:var(--mint)}#feedback.no{color:#ffb1ac}
+#prize{justify-content:center;font-size:28px;color:var(--gold);gap:10px;margin:24px 0 30px}
+#prize svg{width:60px;height:60px}
+h1{font-size:clamp(34px,3.5vw,52px);margin:0;color:var(--mint);font-weight:400}
+#record{font:600 17px system-ui;color:var(--dim);margin-top:12px}
+#again{display:block;margin:20px auto 0;color:#c0cbe2;font-size:18px}
+
+#note{text-align:center;font:500 13px system-ui;color:#9faeca;position:relative;padding:0 0 17px}
+.pips{display:flex;gap:5px;justify-content:center;align-items:center}
+.pips i{width:13px;height:13px;background:#fff2;transform:rotate(45deg);border-radius:4px}
+.pips i.lit{background:var(--mint);box-shadow:0 0 10px #5de3ae66}
+.pips i.foe{background:var(--light);box-shadow:0 0 9px var(--light)}
+.dots{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.dots i{width:26px;height:26px;border-radius:50%;background:var(--mint)}
+.fx{position:absolute;pointer-events:none;z-index:12;will-change:transform}
+.awarding #result button,.awarding #enemy:after{visibility:hidden}
+.delivery{position:absolute;z-index:10;pointer-events:none}
+.crew,.runner,.cargo,.pole{position:absolute}
+.runner{width:.82em;height:1em;bottom:0;margin-left:-.41em;transform-origin:50% 100%}
+.runner:after{content:"";position:absolute;bottom:-.02em;left:25%;width:50%;height:.06em;border-radius:50%;background:#09102e66;z-index:-1}
+.runner svg,.cargo svg{width:100%;height:100%}
+.runner svg{transform-origin:50% 100%;animation:stride .21s ease-in-out infinite}
+.runner .crown{animation:sway .18s ease-in-out alternate infinite}
+.outbound .runner{scale:-1 1}
+.cargo{width:.69em;height:.69em;bottom:-.02em;left:-.345em;filter:drop-shadow(0 0 .12em #ffd769aa)}
+.pole{width:1.08em;left:-.54em;height:.065em;bottom:.33em;border-radius:1em;background:linear-gradient(#ffe6a4,#b46229);visibility:hidden}
+.loaded .pole{visibility:visible}
+.loaded .cargo{bottom:.31em}
+.loaded .runner svg,.loaded .pole,.loaded .cargo{animation:carry .28s ease-in-out infinite}
+@keyframes stride{0%,100%{rotate:-5deg}50%{translate:0 -11%;rotate:7deg}}
+@keyframes carry{50%{translate:0 -.055em}}
+@keyframes twinkle{from{opacity:.2}to{opacity:.95}}
+@keyframes hop{from{translate:0 1%;rotate:-2deg}to{translate:0 -4%;rotate:3deg}}
+@keyframes sway{from{rotate:-7deg}to{rotate:8deg}}
+@keyframes blink{0%,40%,44%,100%{scale:1}42%{scale:1 .08}}
+@keyframes float{50%{translate:0 -5px}}
+@keyframes breath{50%{scale:1.03 .96}}
+@keyframes flap{to{rotate:17deg}}
+@keyframes enter{from{opacity:0;translate:0 8px}}
+@media(max-width:1090px){
+ header{padding:18px 2% 0}.brand{font-size:19px}.brand svg{width:24px}
+ nav{gap:4px}nav button{padding:6px 9px;font-size:14px}nav svg{width:25px;height:25px}
+ #arena{padding-inline:1.5%}
+}
+@media(max-width:940px){
+ header{flex-wrap:wrap;padding:16px 3.5% 0}nav{order:3;width:100%;justify-content:center;gap:9px}
+ #arena{grid-template-columns:1fr 302px 1fr;padding:24px 1% 38px}
+ .label{font-size:21px}.count{font-size:17px}#time small,#time{font-size:12px}
+ #game[data-mode=play] nav{display:none}
+}
+@media(max-width:720px){
+ #game{justify-content:flex-start}
+ header{gap:10px;padding:10px 15px 0}
+ nav{justify-content:space-between;gap:3px}
+ nav button{flex-direction:column;font-size:12px;gap:1px;padding:3px 0 5px;width:16.3%;border-radius:15px}
+ nav svg{width:26px;height:26px}
+ #exit,#return{height:33px;font-size:13px;padding:0 11px}
+ #arena{padding:6px 0 16px;grid-template-columns:1fr 1fr;align-content:center;row-gap:10px}
+ #team{grid-column:2}
+ #center{grid-area:2/1/3/3;width:min(91%,388px);justify-self:center}
+ #face{display:none}
+ #enemy:after{content:"VS";position:absolute;left:100%;top:40%;transform:translateX(-50%) rotate(-9deg);color:var(--gold);font:italic 20px Digits}
+ .scene{width:min(92%,24svh,210px)}
+ .label{font-size:19px;gap:4px}.count{font-size:15px;padding:3px 8px}
+ .tag{margin-top:4px;min-height:26px;font-size:13px}
+ #swap{font-size:12px;padding:4px 10px}
+ #stats{border-radius:18px}
+ .stat{padding:10px 0}.stat div{font-size:14px;margin-bottom:3px}.stat b{font-size:25px}
+ #stakes{margin:13px 0 16px;font-size:15px}
+ .cta{font-size:23px;min-height:48px}
+ #game[data-mode=play] .scene{width:min(88%,22svh)}
+ #game[data-mode=play] #arena{row-gap:7px}
+ #problem{height:clamp(68px,11svh,105px);font-size:clamp(43px,14vw,62px)}
+ #time,#time small{font-size:14px}
+ #keys button{height:clamp(41px,6.6svh,60px);border-radius:16px}
+ #game[data-mode=play] #problem{margin-bottom:11px}
+ #feedback{margin-top:9px;font-size:16px}
+ #note{font-size:12px;padding-bottom:10px}
+ #game[data-mode=result] #face{display:block;width:24%;margin:0 0 20px}
+ #game[data-mode=result] nav{display:none}
+}
+@media(max-height:590px) and (min-width:721px){
+ #game[data-mode=play] #face{display:none}
+ #arena{padding-block:10px 20px}.scene{width:min(100%,56svh)}#face{width:32%;margin-bottom:10px}
+ .stat{padding:9px 0}#stakes{margin:10px 0}#keys button{height:38px}#note{display:none}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+
+a{color:var(--mint);text-decoration:none}
+#return{display:flex;align-items:center}
+#manual{display:block;margin:17px auto 0;min-height:34px;font:600 16px system-ui;color:#c7d6ef}
+#mic{min-height:32px;margin:8px auto 0;color:var(--mint);font:600 14px system-ui}
+#mic.retry,#sync.warn{color:var(--gold)}
+#note span+span:before{content:" · "}
+#game[data-mode=play] #time b{min-width:0}
+#game[data-mode=play] #index{font-size:16px}
+#problem.wide{font-size:clamp(35px,4.2vw,68px)}
+#game[data-mode=play] #problem{height:clamp(65px,11svh,115px)}
+#boss .smug,#boss .pain{pointer-events:none}
+#bossName{font-size:clamp(19px,2.3vw,34px)}
+#hp{font:500 14px system-ui}
+#crew{min-height:22px}
+#squad.empty{opacity:.55}
+dialog{margin:auto;border:1px solid #43506b;background:#17233c;color:#fff9eb;border-radius:22px;text-align:center;width:min(90%,340px);font:17px system-ui;z-index:20}
+dialog::backdrop{background:#050b18c7}
+dialog button{min-height:46px;display:flex;width:100%;border-radius:15px;color:var(--mint)}
+#resume{background:#69ebc8;color:#102c26;font-weight:bold}
+#quit{color:#e4b4bc}
+#loading{top:36%}
+#game:has(#loading[open]) #arena{visibility:hidden}
+#stakes{flex-wrap:wrap;margin-block:16px 20px}
+#stakes span{gap:4px}
+#stakes em{width:100%;font:14px system-ui;color:var(--dim);font-style:normal}
+#game[data-mode=play] #face{margin-bottom:12px}
+#problem .blank{min-width:.63em;justify-content:center}
+@media(max-width:950px){#time,#time small{font-size:12px}#time b{font-size:15px}#stakes{font-size:14px}}
+@media(max-width:720px){#problem.wide{font-size:clamp(34px,10vw,45px)}#actions{display:flex}#note{font-size:11px}#game[data-mode=play] #arena{padding-bottom:6px}}
+@media(max-height:650px){#game[data-mode=play] #face{display:none}#arena{padding-block:8px}#stakes{gap:6px;margin-block:8px 12px}#note{display:block;font-size:11px;padding:5px 0}}
+
+@media(min-width:721px) and (max-height:740px){
+ #arena{padding-block:10px 18px}
+ #face{width:34%;margin-bottom:14px}
+ #game[data-mode=play] #face{width:27%;margin-bottom:8px}
+ .stat{padding-block:12px}
+ #stakes{gap:9px;margin-block:12px 16px}
+ #manual{margin-top:12px}
+}
+@media(max-height:700px) and (max-width:720px){
+ #arena{row-gap:5px}
+ .scene{width:min(88%,21svh)}
+ .stat{padding:7px 0}
+ #stakes{margin:6px 0 10px;gap:4px 12px}
+ #manual{margin-top:7px}
+ #game[data-mode=play] #problem{height:59px;margin-bottom:4px}
+ #feedback{margin:4px 0 0}
+ #mic{margin:0}
+}
+#game[data-mode=play] #feedback{font-family:system-ui;font-size:15px}
+#saveAgain{background:var(--mint);padding:10px 18px;border-radius:20px;color:#101a28}
+#game[data-mode=play] #time{font-variant-numeric:tabular-nums}
+#game[data-mode=play] #time b{font-family:system-ui;font-weight:700}

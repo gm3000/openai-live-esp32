@@ -52,6 +52,12 @@ def test_pairing(monkeypatch):
         status,header,_=send('/pair',{'code':'00001234'})
         assert status==200 and all(s in header for s in ['HttpOnly','Secure','SameSite=Strict'])
         cookie=header.split(';')[0]
+        endpoint='/math/progress'
+        assert send(endpoint,dict(rev=0))[0]==401
+        assert send(endpoint,dict(rev=0),cookie,origin='https://other')[0]==403
+        assert send(endpoint,dict(rev=0),cookie)[2]==dict(rev=0)
+        assert send(endpoint,dict(rev=0,raw='{}',op='0'*32),cookie)[0]==400
+        assert send(endpoint,dict(rev=0,env='test'),cookie)[0]==400
         req=dict(op='menu',v=1,caps=7,id=1,page='c'*24)
         assert send('/ui',req)[0]==401
         assert send('/ui',req,cookie,origin='https://other')[0]==403

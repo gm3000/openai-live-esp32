@@ -53,9 +53,24 @@ function showReport(state){
     return '<details><summary><strong>'+Trainer.types[t].skill+'</strong><span>练过 '+practiced.length+
       ' 道 · 掌握 '+mastered+' 道</span></summary><ul>'+rows+'</ul></details>'
   }).join('')
+  const speed=[10,20,100].map(limit=>{
+    const r=state.drills['4@'+limit],run=r?.lastRun
+    if(!run)return ''
+    const time=ms=>ms==null?'—':(ms/1000).toFixed(2)+' 秒'
+    const note=run.record?'突破纪录，额外获得 1 只伙伴':run.eligible?'已达标':run.solo<Math.ceil((run.length||10)*.9)?'独立答对不足九成':'有效计时不完整'
+    return '<p>'+limit+' 以内 · 最佳 '+time(r.best)+'<br>最近 '+run.solo+'/'+(run.length||10)+' · 平均 '+time(run.avg)+'（'+run.timed+' 题）<br>'+note+'</p>'
+  }).join('')
+  const battles=(state.battles||[]).slice(0,5).map(b=>{
+    const name=Duel.foes[b.which].name
+    const reward=b.win&&!Duel.foes[b.which].gift?Trainer.treasures[b.team].name+' +1':
+      Trainer.types[b.team].name+' '+(b.delta>0?'+':'')+b.delta
+    return '<p>'+name+' · '+Duel.topics[b.skill]+' · '+b.correct+'/'+b.total+' · '+(b.win?'胜利':'再接再厉')+' · '+reward+'</p>'
+  }).join('')
   report.innerHTML='<dl><div><dt>完成题数</dt><dd>'+sum('n')+'</dd></div>'+
     '<div><dt>独立答对</dt><dd>'+accuracy(sum('solo'),sum('n'))+'</dd></div>'+
     '<div><dt>平均用时</dt><dd>'+seconds({ms:sum('ms'),timed:sum('timed')})+'</dd></div></dl>'+
+    (battles?'<section id="battle-report"><h2>最近对战</h2>'+battles+'</section>':'')+
+    (speed?'<section id="speed-report"><h2>速算 · 每题反应时间</h2>'+speed+'</section>':'')+
     '<section><h2>已练算式 · 掌握率 '+accuracy(all.length-levels[0],all.length)+'</h2>'+
     '<p class="progress">'+Trainer.stages.map((name,i)=>name+' '+levels[i]).join('　')+'</p>'+
     (practice?'<h2>下次再练</h2><p class="weak">'+practice+'</p>':'')+'</section>'+

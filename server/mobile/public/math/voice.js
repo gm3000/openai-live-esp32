@@ -92,6 +92,8 @@ class AnswerMic {
     if(data.speaking){
       // Timestamp the beginning of the answer, before endpointing and HTTP.
       s.spokeAt=performance.now()
+      this.onSpeaking?.(s.spokeAt)
+      if(!valid())return
       this.show('我在听','hearing')
       return
     }
@@ -135,5 +137,6 @@ class AnswerMic {
       if(s.ctx)s.ctx.close().catch(()=>{})
     }
     this.show(message)
+    if(s)this.onStop?.(message)
   }
 }

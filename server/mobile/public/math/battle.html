@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>小苹果 · 口算对战</title>
+<link rel="stylesheet" href="battle.css">
+<body>
+<svg width="0" height="0" style="position:absolute"><defs><image id="sheet" width="1408" height="1536" href="companions.png"/></defs></svg>
+<main id="game">
+<div id="stars"></div>
+<svg id="hills" viewBox="0 0 1440 300" preserveAspectRatio="none"><path fill="#283557" d="M0 15Q150 95 270 100T590 201T975 148T1440 30V300H0Z"/><path fill="#182841" d="M0 143Q152 64 334 159T750 189T1177 147T1440 124V300H0Z"/><path fill="#101a2d" d="M0 126Q265 243 553 227T1028 232T1440 154V300H0Z"/></svg>
+<header>
+<div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"><path d="M5 3l6 2 16 19-3 3L5 11ZM3 27l7-7m-5-2 8 8m6 0 8-8M21 5l6-2-2 8-6 5-4-4Z"/></svg>口算对战</div>
+<nav aria-label="选择题型"></nav>
+<div id="actions"><a id="return" href="./">返回练习</a><button id="exit" hidden>退出对战</button></div>
+</header>
+<section id="arena">
+<div id="enemy" class="side">
+<div class="scene"><div id="boss"></div></div>
+<div class="label" id="bossName"></div><div class="tag"><button id="swap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10A9 9 0 0 1 19 6L21 9M21 3V9H15M21 14A9 9 0 0 1 5 18L3 15M3 21V15H9"/></svg>换个对手</button><div id="hp" class="pips"></div></div>
+</div>
+<div id="team" class="side"><div class="scene"><div id="squad"></div></div><div class="label"><span id="teamName"></span><span class="count"></span></div><div class="tag" id="total"></div></div>
+
+<div id="center">
+<svg id="face" viewBox="0 0 200 75">
+ <g fill="#fff9ed" class="eyes usual"><rect x="18" y="5" width="21" height="36" rx="11"/><rect x="161" y="5" width="21" height="36" rx="11"/></g>
+ <g stroke="#ff7997" stroke-width="9" stroke-linecap="round"><path d="M9 53h25m132 0h25"/></g>
+ <g fill="none" stroke="#fff9ed" stroke-width="7" stroke-linecap="round"><path class="usual" d="M83 49q17 19 34 0"/><path class="joy" d="M10 31q17-36 34 0m112 0q17-36 34 0M78 45q22 35 44 0"/><path class="oops" d="M14 15l27 13-27 11m172-24-27 13 27 11M90 56q10-13 20 0"/></g>
+</svg>
+<div id="ready"><div id="stats"></div><div id="stakes"></div><button id="start" class="cta">语音挑战<svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 4Q6 1 9 3L21 11Q23 12 21 14L9 21Q6 23 6 20Z"/></svg></button><button id="manual">键盘挑战</button></div>
+<div id="play" hidden>
+<div id="time"><span>第 <b id="index"></b> 题</span><small>全场 <b id="all"></b></small><small>本题 <b id="one"></b></small></div>
+<button id="mic"><span>开麦答题</span></button>
+<div id="problem"></div><div id="keys"></div><button id="saveAgain" hidden>重试保存</button><div id="feedback" aria-live="polite"></div>
+</div>
+<div id="result" hidden><h1></h1><div id="record"></div><div id="prize"></div><button class="cta" id="next">下一战</button><button id="again">再战一次</button></div>
+</div></section>
+<div id="note"><span id="info"></span><span id="sync" role="status"></span></div>
+<dialog id="pause"><p></p><button id="resume">继续语音</button><button id="touch">改用键盘</button><button id="quit">退出本局</button></dialog>
+<dialog id="loading" open><p>读取学习记录…</p><a href="./">返回练习</a></dialog>
+</main>
+<script src="trainer.js"></script>
+<script src="art.js"></script>
+<script src="voice.js"></script>
+<script src="progress.js"></script>
+<script src="duel.js"></script>
+<script src="battle.js"></script>
+</body></html>

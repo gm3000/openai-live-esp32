@@ -7,7 +7,8 @@ import {runInNewContext} from 'node:vm'
 const source=readFileSync(new URL('public/math/trainer.js',import.meta.url),'utf8')
 const T=runInNewContext(source+'\nTrainer')
 const start=new Date(2026,11,24,12).getTime()
-const pick=(state=T.fresh(),t=2,now=start)=>T.transition(state,'pick'+t,null,now)
+const shortSet=()=>({...T.fresh(),length:5})
+const pick=(state=shortSet(),t=2,now=start)=>T.transition(state,'pick'+t,null,now)
 const solve=(s,ms=1200,now=start)=>T.transition(s,String(T.question(s).answer),ms,now)
 const resume=s=>pick(T.decode(T.encode(s)),s.t)
 function finish(s,ms=1000,now=start){
@@ -116,7 +117,7 @@ test('uncertain timing neither grants mastery nor penalizes a known fact',()=>{
 
 test('long-run coverage, no duplicate plan or immediate repeats, bounded local data',()=>{
   for(let t=0;t<5;t++){
-    let s=T.fresh()
+    let s=shortSet()
     const visited=new Set(),recent=[]
     for(let r=0;r<36;r++){
       const now=start+r*86400000
@@ -194,7 +195,7 @@ test('a legacy in-progress set resumes unchanged, then new sums cross the operan
 
 test('maximum sums survive reload and score in each range without accepting larger numbers',()=>{
   for(const n of [10,20,100]){
-    let s=pick(range(T.fresh(),n))
+    let s=pick(range(shortSet(),n))
     const id=n+'.'+n
     const plan=T.current(s).plan
     T.current(s).plan=[id,...plan.filter(x=>x!==id).slice(0,4)]
@@ -235,7 +236,7 @@ test('real 17.2 snapshot shape keeps a paused round, stats, help and teammates a
 
 test('daily sets preserve independent practice, revisit misses and do not double-award',()=>{
   for(const limit of [10,20,100]){
-    let s=range(T.fresh(),limit)
+    let s=range(shortSet(),limit)
     s=home(solve(pick(s)))
     const pause=T.question(pick(s))
     const encountered=new Set()
@@ -298,7 +299,7 @@ test('streak praise, help and breakthrough grant at most one extra companion',()
 })
 
 test('switching ranges during a daily break keeps the active limit until the next set',()=>{
-  let s=daily(range(T.fresh(),100))
+  let s=daily(range(shortSet(),100))
   s=solve(s)
   const q=T.question(s)
   s=range(home(s),10)
@@ -424,7 +425,7 @@ test('bridge hints regroup into equal expressions without negative intermediate 
 })
 
 test('mastery requires independent answers, automaticity requires speed across days',()=>{
-  let s=T.fresh()
+  let s=shortSet()
   function attempt(ms,now,help=false){
     s=pick(home(s),2,now)
     T.current(s).plan=['8.5','2.3','4.2','7.6','10.10']
@@ -467,4 +468,242 @@ test('first mastery gives one bonus even with a later hint, without repeat farmi
     s=home(finish(T.transition(s,'hint')))
     assert.equal(s.groups[2].count,reward===3?6:8)
   }
+})
+
+test('treasure thresholds, multiple historical exchanges and overflow keep lifetime progress',()=>{
+  for(const [t,cost] of [12,9,15,15,9].entries()){
+    for(const n of [0,cost-1,cost,cost+1,cost*11+2]){
+      const stock=T.inventory(t,n)
+      assert.equal(stock.items,Math.floor(n/cost))
+      assert.equal(stock.buddies,n%cost)
+    }
+    let s=shortSet()
+    for(let i=0;i<9;i++)s=home(finish(pick(s,t)))
+    const total=s.groups[t].count
+    assert.equal(total,27)
+    for(let i=0;i<3;i++)s=load(s)
+    assert.equal(s.groups[t].count,total)
+    assert.equal(T.inventory(t,total).items,Math.floor(27/cost))
+  }
+})
+
+test('existing treasure and a five-question pause survive the switch to fifteen',()=>{
+  let s=shortSet()
+  for(let i=0;i<5;i++){
+    const next=pick(s)
+    s=home(finish(i?next:T.transition(next,'hint')))
+  }
+  const snapshot=JSON.parse(T.encode(home(solve(pick(s)))))
+  delete snapshot.length
+  for(const g of snapshot.groups)delete g.legacy
+  s=T.decode(JSON.stringify(snapshot))
+  assert.equal(s.length,10)
+  assert.equal(s.groups[2].legacy,2)
+  assert.deepEqual({...T.stock(2,load(T.clearRewards(s)).groups[2])},{buddies:0,items:0})
+  assert.deepEqual({...T.inventory(2,14,s.groups[2].legacy)},{items:2,buddies:2})
+  s=pick(load(s))
+  assert.equal(T.current(s).plan.length,5)
+  assert.equal(T.current(s).slot,1)
+  s=home(finish(s))
+  for(let i=0;i<4;i++)s=load(home(finish(pick(s))))
+  const g=s.groups[2]
+  assert.equal(g.count,29)
+  assert.deepEqual({...T.inventory(2,g.count,g.legacy)},{items:3,buddies:2})
+})
+test('new arithmetic and mixed sets have ten questions, reload midway and retain counts',()=>{
+  for(const limit of [10,20,100]){
+    for(const mode of ['pick2','pick3','mixed','focus4']){
+      let s=range(T.fresh(),limit)
+      const begin=s=>T.transition(s,mode,null,start)
+      for(let i=0;i<3;i++){
+        s=begin(s)
+        const keys=T.current(s).plan
+        assert.equal(new Set(keys).size,10)
+        if(mode==='mixed'||mode==='focus4')assert.equal(keys.filter(k=>k.startsWith('2|')).length,5)
+        for(let j=0;j<10;j++){
+          if(j===6)s=begin(load(home(s)))
+          assert.equal(T.current(s).slot,j)
+          assert.ok(Math.max(T.question(s).a,T.question(s).b)<=limit)
+          s=solve(s)
+        }
+        assert.equal(s.tab,'end')
+        s=load(home(s))
+      }
+      assert.equal(s.days[T.day(start)].n,30)
+    }
+  }
+})
+test('speed best needs nine independent answers and trustworthy timings, bonus only for a new best',()=>{
+  let s=T.fresh()
+  function attempt(ms,misses,skip=false){
+    s=drill(s,4)
+    for(let j=0;j<10;j++){
+      if(j<misses)s=T.transition(s,'hint')
+      s=solve(s,skip&&j===9?null:ms)
+    }
+    const r=T.current(s),reward=s.reward
+    s=load(home(s))
+    return {best:r.best,bonus:r.lastRun.record,reward}
+  }
+  assert.equal(attempt(800,2).best,undefined)
+  assert.equal(attempt(1200,1).best,1200)
+  assert.equal(attempt(700,0,true).best,1200)
+  assert.equal(attempt(1200,0).bonus,false)
+  assert.deepEqual(attempt(900,0),{best:900,bonus:true,reward:4})
+  assert.equal(attempt(300,2).best,900)
+  s=range(s,20)
+  assert.equal(attempt(1800,0).best,1800)
+  assert.equal(s.drills['4@10'].best,900)
+})
+test('reward reset keeps speed scores, learning and unfinished sets; new rewards start at zero',()=>{
+ let s=home(finish(drill(T.fresh(),4)))
+ for(let i=0;i<5;i++)s=home(finish(pick(s)))
+ s=home(solve(pick(s,3)))
+ const expected=JSON.parse(T.encode(s))
+ const cleared=load(T.clearRewards(s))
+ for(const [i,g] of cleared.groups.entries()){
+   assert.deepEqual({...T.stock(i,g)},{buddies:0,items:0})
+   expected.groups[i].rewardBase=g.count
+ }
+ assert.deepEqual(JSON.parse(T.encode(cleared)),expected)
+ assert.equal(T.current(resume(cleared)).slot,1)
+ const next=finish(pick(cleared))
+ assert.deepEqual({...T.stock(2,load(next).groups[2])},{buddies:next.reward,items:0})
+ expected.groups[2].rewardBase++
+ assert.throws(()=>T.decode(JSON.stringify(expected)))
+})
+
+const F=runInNewContext(source+'\n'+readFileSync(new URL('public/math/progress.js',import.meta.url),'utf8')+'\nFamilyMath')
+const attempts=s=>s.groups.reduce((n,g)=>n+Object.values(g.stats).reduce((a,v)=>a+v.n,0),0)
+test('family import adds independent history, speed minima, and unfinished practice without resurrecting reset rewards',()=>{
+ const a=home(finish(drill(T.fresh(),4),900))
+ const b=home(finish(drill(T.fresh(),4),1400,start+10000))
+ const first=home(solve(pick(a,3)))
+ const second=home(solve(solve(pick(b,3))))
+ const combined=T.decode(F.merge(T.encode(T.clearRewards(first)),T.encode(second)))
+ assert.equal(attempts(combined),23)
+ assert.equal(combined.drills['4@10'].best,900)
+ assert.equal(combined.drills['4@10'].lastRun.avg,1400)
+ assert.equal(combined.groups[3].slot,2)
+ assert.equal(Object.values(combined.days)[0].n,23)
+ combined.groups.forEach((g,i)=>assert.deepEqual({...T.stock(i,g)},{...T.stock(i,second.groups[i])}))
+})
+test('concurrent changes count the common prefix only once and retain a remote reset',()=>{
+ const base=home(finish(pick()))
+ const a=home(finish(pick(T.clearRewards(base))))
+ const b=home(finish(drill(base,4)))
+ const joined=T.decode(F.merge(T.encode(a),T.encode(b),T.encode(base)))
+ assert.equal(attempts(joined),20)
+ assert.equal(joined.groups[2].rewardBase,3)
+ assert.equal(joined.drills['4@10'].best,1000)
+ assert.equal(Object.values(joined.days)[0].n,20)
+})
+test('imports preserve mixed modes, wide ranges, daily and all five groups',()=>{
+ let a=shortSet(), b=T.fresh()
+ for(const limit of [10,20,100]){
+   a=range(a,limit)
+   b=range(b,limit)
+   for(let t=0;t<5;t++){
+     a=home(finish(pick(a,t)))
+     b=home(solve(pick(b,t)))
+   }
+   a=home(finish(drill(a,4)))
+   b=home(finish(drill(b,4),750))
+   b=home(finish(T.transition(b,'mixed',null,start)))
+ }
+ a=home(finish(daily(a)))
+ const c=T.decode(F.merge(T.encode(a),T.encode(b)))
+ assert.equal(attempts(c),attempts(a)+attempts(b))
+ for(const limit of [10,20,100])assert.equal(c.drills['4@'+limit].best,750)
+})
+
+test('each skill independently saves a target and supports longer rounds including small decks',()=>{
+ let s=T.fresh()
+ for(const [idx,mode] of ['pick0','pick1','pick2','pick3','pick4','daily','mixed','focus2','focus3','focus4'].entries()){
+   const size=idx===4?100:idx%2?15:20
+   s.goals={...s.goals,[mode]:{size,seconds:60+idx}}
+   s=T.transition(load(s),mode,null,start)
+   assert.equal(T.goal(s).seconds,60+idx,mode)
+   assert.equal(T.current(s).plan.length,size,mode)
+   for(let i=0;i<size;i++){
+     if(i===8){
+       T.current(s).usedMs=7654
+       s=T.transition(load(home(s)),mode,null,start)
+       assert.equal(T.current(s).usedMs,7654)
+     }
+     s=solve(s)
+   }
+   assert.equal(s.tab,'end')
+   assert.equal(T.current(s).usedMs,undefined)
+   s=load(home(s))
+ }
+ assert.equal(s.drills['4@10'].lastRun.length,15)
+ assert.equal(s.drills['4@10'].best,1200)
+ assert.equal(s.goals.pick4.size,100)
+ assert.equal(s.goals.pick0.seconds,60)
+ assert.equal(attempts(s),255)
+})
+test('speed settings keep original best, eligibility scales with size',()=>{
+ let s=home(finish(drill(T.fresh(),4),900))
+ s.goals={focus4:{size:20,seconds:45}}
+ for(const misses of [3,2]){
+   s=drill(load(s),4)
+   for(let i=0;i<20;i++)s=solve(i<misses?T.transition(s,'hint'):s,700)
+   assert.equal(T.current(s).best,misses===2?700:900)
+   s=home(s)
+ }
+ const bad=JSON.parse(T.encode(s))
+ bad.goals.focus4.seconds=-1
+ assert.throws(()=>T.decode(JSON.stringify(bad)))
+})
+
+const D=runInNewContext(source+'\n'+readFileSync(new URL('public/math/duel.js',import.meta.url),'utf8')+'\nDuel')
+test('nine opponents, six skills, bounds, long cycles and correct pass boundaries',()=>{
+ assert.equal(D.foes.length,9)
+ for(const [which,f] of D.foes.entries()){
+   assert.ok(f.n>=30&&f.n<=200&&f.limit>=1&&f.limit<=5&&f.rate>=90&&f.rate<=100)
+   for(let skill=0;skill<6;skill++){
+     const s=home(solve(pick()))
+     const qs=D.questions(s,skill,f.n)
+     assert.ok(qs.every((q,i)=>q!==qs[i-1]&&(skill===5?[2,3].includes(q.t):q.t===skill)))
+     const answers=qs.map((q,i)=>({q,ok:i<f.need,ms:500}))
+     const team=skill===5?2:skill
+     const game={id:'a'.repeat(32),skill,which,team,answers,range:10}
+     const won=load(D.settle(s,game))
+     assert.equal(won.battles[0].win,true)
+     assert.equal(won.groups[2].slot,1)
+     assert.equal(attempts(won),1+f.n)
+     assert.equal(D.settle(won,game),won)
+     assert.equal(won.groups[team].count,f.gift||T.treasures[team].cost)
+     answers[f.need-1].ok=false
+     const lost=load(D.settle(won,{...game,id:'b'.repeat(32)}))
+     assert.equal(lost.battles[0].win,false)
+     assert.equal(T.stock(team,lost.groups[team]).items,T.stock(team,won.groups[team]).items)
+     assert.equal(T.stock(team,lost.groups[team]).buddies,Math.max(0,f.gift-f.loss))
+   }
+ }
+})
+test('full timeout records only presented questions and does not change speed records',()=>{
+ const s=home(finish(drill(T.fresh(),4)))
+ const answers=D.questions(s,5,27).map(q=>({q,ms:5000,ok:false}))
+ const r=D.settle(s,{id:'c'.repeat(32),skill:5,team:2,range:10,which:1,answers})
+ assert.equal(attempts(r),37)
+ assert.equal(r.battles[0].win,false)
+ assert.equal(r.drills['4@10'].best,s.drills['4@10'].best)
+ assert.equal(load(T.clearRewards(r)).battles.length,1)
+})
+test('concurrent battle losses spend only remaining partners, keeping historical treasure',()=>{
+ let base=home(finish(pick()))
+ base=home(finish(pick(base)))
+ base=home(finish(pick(base)))
+ base.groups[2].legacy=1
+ assert.equal(T.stock(2,base.groups[2]).buddies,3)
+ const answers=D.questions(base,2,60).map(q=>({q,ok:false,ms:500}))
+ const loss=id=>T.encode(D.settle(base,{id:id.repeat(32),team:2,skill:2,which:2,answers,range:10}))
+ const a=loss('e'),b=loss('f')
+ const merged=T.decode(F.merge(a,b,T.encode(base)))
+ assert.equal(merged.battles.length,2)
+ assert.deepEqual({...T.stock(2,merged.groups[2])},{buddies:1,items:1})
+ const next=home(finish(pick(merged)))
+ assert.equal(T.stock(2,next.groups[2]).items,1)
 })
