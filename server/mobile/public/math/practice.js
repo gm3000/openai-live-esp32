@@ -60,6 +60,14 @@ function reloadProgress(){
  badges.forEach((_,i)=>updateCount(i,state.groups[i].count))
  draw()
  if($('#journal').open)showReport(state)
+ if($('#shop').open){
+   const requested=quantity
+   renderTrade(tradeType,requested)
+   if(requested!==quantity){
+     $('#redeem').disabled=true
+     $('#remainder').textContent='伙伴数量变了，请重新选择。'
+   }
+ }
 }
 function saveProgress(next){
  if(!$('#temporary').hidden)return !family
@@ -105,11 +113,13 @@ function updateCount(i,total,incoming=0){
  const {buddies,items}=Trainer.stock(i,state.groups[i],total)
  const num=buddies+incoming
  badge.querySelector('span').textContent=num
+ badge.querySelector('span').classList.toggle('long',num>=100)
  const loot=badge.querySelector('.loot')
  loot.hidden=!items
  loot.querySelector('b').textContent=items
  badge.title=type.skill+' · '+prize.cost+' 只'+type.name+'换 1 个'+prize.name
  badge.setAttribute('aria-label',badge.title+'，已有 '+num+' 只，宝物 '+items+' 个')
+ $('#exchange').classList.toggle('available',state.groups.some((g,t)=>Trainer.stock(t,g).buddies>=Trainer.treasures[t].cost))
 }
 const rangeSelect=$('#range'),dailyButton=$('#daily')
 const dailyNames=['数感热身','口算练习','巩固一下']
@@ -340,6 +350,73 @@ $('#history').onclick=()=>{
  $('#journal').scrollTop=0
 }
 $('#dismiss').onclick=()=>$('#journal').close()
+const shop=$('#shop')
+let tradeType,quantity
+const partners=types.map((type,i)=>{
+ const button=document.createElement('button')
+ button.innerHTML=art(i)+'<span></span>'
+ button.onclick=()=>renderTrade(i,1)
+ $('#partners').append(button)
+ return button
+})
+function renderTrade(t,n){
+ tradeType=t
+ const {name,cost}=Trainer.treasures[t]
+ const {buddies,items}=Trainer.stock(t,state.groups[t])
+ const limit=Math.floor(buddies/cost)
+ quantity=Math.max(1,Math.min(n,limit))
+ partners.forEach((button,i)=>{
+   const count=Trainer.stock(i,state.groups[i]).buddies
+   button.querySelector('span').textContent=count
+   button.setAttribute('aria-label',types[i].name+' '+count+' 只')
+   button.setAttribute('aria-pressed',i===t)
+ })
+ $('#tradeIcon').innerHTML=treasure(t)+'<span>'+name+' × <b>'+items+'</b></span>'
+ $('#tradeRate').textContent=cost+' 只'+types[t].name+'换 1 件'
+ $('#pieces').textContent=quantity+' 件'
+ $('#fewer').disabled=quantity<=1
+ $('#more').disabled=quantity>=limit
+ $('#redeem').disabled=!limit||!$('#temporary').hidden
+ $('#remainder').textContent=!$('#temporary').hidden?'存档不可用，暂时不能兑换':limit?
+   '用掉 '+quantity*cost+' 只，还剩 '+(buddies-quantity*cost)+' 只'+types[t].name:
+   '还差 '+(cost-buddies)+' 只'+types[t].name
+}
+$('#exchange').onclick=()=>{
+ if(locked||state.tab!=='intro')return
+ reloadProgress()
+ const ready=state.groups.map((g,t)=>Trainer.stock(t,g).buddies>=Trainer.treasures[t].cost)
+ const t=state.focus===2||state.focus===3?state.focus:state.t
+ renderTrade(ready[t]||!ready.includes(true)?t:ready.indexOf(true),1)
+ shop.showModal()
+ shop.scrollTop=0
+ if(family)void family.sync()
+}
+$('#fewer').onclick=()=>renderTrade(tradeType,quantity-1)
+$('#more').onclick=()=>renderTrade(tradeType,quantity+1)
+$('#cancelTrade').onclick=()=>shop.close()
+$('#redeem').onclick=async()=>{
+ if(locked||!shop.open)return
+ const t=tradeType,n=quantity
+ const next=Trainer.redeem(state,t,n)
+ if(!next||!saveProgress(next)||!$('#temporary').hidden){
+   $('#remainder').textContent='存档有变化或无法保存，未兑换。请重新打开。'
+   $('#redeem').disabled=true
+   return
+ }
+ state=next
+ locked=true
+ shop.close()
+ stage.className='joining'
+ try{
+   if(!reduceMotion.matches&&!document.hidden)await deliver(t,state.groups[t].count)
+   $('#notice').textContent='兑换了 '+n+' 件'+Trainer.treasures[t].name
+ }finally{
+   updateCount(t,state.groups[t].count)
+   locked=false
+   draw()
+   reloadProgress()
+ }
+}
 const rewards=$('#rewards')
 function requestReset(){
  if(locked||state.tab!=='intro'||rewards.open)return
@@ -461,17 +538,14 @@ async function deliver(t,total){
 async function collect(){
  const {earnedBy:t,reward,groups}=state
  const total=groups[t].count, after=Trainer.stock(t,groups[t])
- const exchanged=after.items>Trainer.stock(t,groups[t],total-reward).items
  stage.className='joining'
  $('#play').hidden=true
  $('#launch').hidden=false
  try{
    if(!reduceMotion.matches&&!document.hidden){
      await Promise.all(Array.from({length:reward},(_,i)=>arrive(i,t,reward)))
-     if(exchanged&&!document.hidden)await deliver(t,total)
    }
-   $('#notice').textContent=exchanged?Trainer.treasures[t].name+' 加一，共 '+after.items+' 个，剩下 '+after.buddies+' 只'+types[t].name:
-     reward+' 只'+types[t].name+'加入，现在有 '+after.buddies+' 只'
+   $('#notice').textContent=reward+' 只'+types[t].name+'加入，现在有 '+after.buddies+' 只'
    await wait(250)
  }finally{
    updateCount(t,total)

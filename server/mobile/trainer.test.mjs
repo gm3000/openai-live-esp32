@@ -470,20 +470,28 @@ test('first mastery gives one bonus even with a later hint, without repeat farmi
   }
 })
 
-test('treasure thresholds, multiple historical exchanges and overflow keep lifetime progress',()=>{
+test('only explicit trades spend partners, even across multiple thresholds and reloads',()=>{
   for(const [t,cost] of [12,9,15,15,9].entries()){
-    for(const n of [0,cost-1,cost,cost+1,cost*11+2]){
-      const stock=T.inventory(t,n)
-      assert.equal(stock.items,Math.floor(n/cost))
-      assert.equal(stock.buddies,n%cost)
-    }
     let s=shortSet()
     for(let i=0;i<9;i++)s=home(finish(pick(s,t)))
-    const total=s.groups[t].count
-    assert.equal(total,27)
     for(let i=0;i<3;i++)s=load(s)
-    assert.equal(s.groups[t].count,total)
-    assert.equal(T.inventory(t,total).items,Math.floor(27/cost))
+    const max=Math.floor(27/cost)
+    assert.deepEqual({...T.stock(t,s.groups[t])},{buddies:27,items:0})
+    for(const n of [-1,0,1.5,'1',max+1])assert.equal(T.redeem(s,t,n),null)
+    const traded=load(T.redeem(s,t,max))
+    assert.equal(traded.groups[t].count,27)
+    assert.deepEqual({...T.stock(t,traded.groups[t])},{buddies:27%cost,items:max})
+    assert.equal(T.redeem(traded,t,1),null)
+    assert.equal(s.groups[t].redeemed,0)
+    const old=JSON.parse(T.encode(s))
+    for(const g of old.groups)delete g.redeemed
+    const migrated=T.decode(JSON.stringify(old))
+    assert.deepEqual({...T.stock(t,migrated.groups[t])},{buddies:27%cost,items:max})
+    assert.equal(T.encode(migrated),T.encode(load(migrated)))
+    for(const n of [-1,null,1.5,max+1]){
+      old.groups[t].redeemed=n
+      assert.throws(()=>T.decode(JSON.stringify(old)))
+    }
   }
 })
 
@@ -500,7 +508,7 @@ test('existing treasure and a five-question pause survive the switch to fifteen'
   assert.equal(s.length,10)
   assert.equal(s.groups[2].legacy,2)
   assert.deepEqual({...T.stock(2,load(T.clearRewards(s)).groups[2])},{buddies:0,items:0})
-  assert.deepEqual({...T.inventory(2,14,s.groups[2].legacy)},{items:2,buddies:2})
+  assert.deepEqual({...T.stock(2,s.groups[2])},{items:2,buddies:2})
   s=pick(load(s))
   assert.equal(T.current(s).plan.length,5)
   assert.equal(T.current(s).slot,1)
@@ -508,7 +516,8 @@ test('existing treasure and a five-question pause survive the switch to fifteen'
   for(let i=0;i<4;i++)s=load(home(finish(pick(s))))
   const g=s.groups[2]
   assert.equal(g.count,29)
-  assert.deepEqual({...T.inventory(2,g.count,g.legacy)},{items:3,buddies:2})
+  assert.deepEqual({...T.stock(2,g)},{items:2,buddies:17})
+  assert.deepEqual({...T.stock(2,T.redeem(s,2,1).groups[2])},{items:3,buddies:2})
 })
 test('new arithmetic and mixed sets have ten questions, reload midway and retain counts',()=>{
   for(const limit of [10,20,100]){
@@ -575,6 +584,19 @@ test('reward reset keeps speed scores, learning and unfinished sets; new rewards
 
 const F=runInNewContext(source+'\n'+readFileSync(new URL('public/math/progress.js',import.meta.url),'utf8')+'\nFamilyMath')
 const attempts=s=>s.groups.reduce((n,g)=>n+Object.values(g.stats).reduce((a,v)=>a+v.n,0),0)
+test('concurrent trades cannot spend the same balance or undo a remote reset',()=>{
+ let s=shortSet()
+ for(let i=0;i<6;i++)s=home(finish(pick(s)))
+ const base=T.encode(s), traded=T.encode(T.redeem(s,2,1))
+ const stock=raw=>({...T.stock(2,T.decode(raw).groups[2])})
+ assert.deepEqual(stock(F.merge(traded,traded,base)),{buddies:3,items:1})
+ assert.deepEqual(stock(F.merge(T.encode(T.clearRewards(s)),traded,base)),{buddies:0,items:0})
+ assert.deepEqual(stock(F.merge(traded,base)),{buddies:21,items:1})
+ const answers=D.questions(s,2,100).map(q=>({q,ok:true,ms:500}))
+ const prize=D.settle(s,{id:'d'.repeat(32),team:2,skill:2,which:5,answers,range:10})
+ assert.deepEqual(stock(T.encode(prize)),{buddies:18,items:1})
+ assert.deepEqual(stock(F.merge(traded,T.encode(prize),base)),{buddies:3,items:2})
+})
 test('family import adds independent history, speed minima, and unfinished practice without resurrecting reset rewards',()=>{
  const a=home(finish(drill(T.fresh(),4),900))
  const b=home(finish(drill(T.fresh(),4),1400,start+10000))

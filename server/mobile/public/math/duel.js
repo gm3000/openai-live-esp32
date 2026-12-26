@@ -46,6 +46,7 @@ const Duel=(()=>{
     const g=next.groups[team]
     const delta=win?f.gift||Trainer.treasures[team].cost:-Math.min(Trainer.stock(team,g).buddies,f.loss)
     if(delta>0){g.count+=delta;g.dailyCount+=delta}
+    if(win&&!f.gift)g.redeemed++
     if(delta<0)g.rewardBase=(g.rewardBase||0)-delta
     const result={id,skill,which,team,range,correct,played:n,total:f.n,ms,win,delta,at:now}
     next.battles=[result,...next.battles||[]].slice(0,30)

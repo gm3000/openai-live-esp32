@@ -120,7 +120,7 @@ main{margin:auto;position:relative;display:flex;flex-direction:column;align-item
 #history{gap:4px;color:#c6d7ea;min-height:42px}
 #history svg{width:17px;stroke-width:3}
 #temporary{font:12px/1.3 system-ui;text-align:center;color:#ffce89;margin:0}
-.buddy:has(span.long){gap:2px}
+.stock:has(span.long){gap:2px}
 .buddy span.long{font-size:.8em}
 #hint.glow{color:#ffcb7a;background:#ffb86614;border-radius:50%}
 .praise{font-size:19px;color:var(--mint);letter-spacing:.06em}
@@ -169,7 +169,7 @@ main{margin:auto;position:relative;display:flex;flex-direction:column;align-item
  .foot{gap:10px;font-size:12px}
  #journal{padding-inline:14px}
  #start{padding-inline:16px;min-width:144px;font-size:22px}
- .buddy:has(.long) svg{width:24px}
+ .stock:has(.long) svg{width:24px}
 }
 
 /* Daily practice and range selection only appear before the first answer. */
@@ -390,3 +390,45 @@ main{margin:auto;position:relative;display:flex;flex-direction:column;align-item
 #battleLink{display:flex;align-items:center;gap:4px;min-height:40px;color:#ffda75;text-decoration:none;font-weight:bold}
 #battleLink svg{width:19px;stroke-width:2.6;stroke-linejoin:round}
 @media(max-width:520px),(max-height:420px){#privacy{display:none}#battleLink{min-height:30px}}
+
+#exchange{gap:4px;min-height:40px;color:#c6d7ea}
+#exchange svg{width:19px}
+#exchange.available{color:#ffda75}
+#exchange.available svg{fill:#ffda752b}
+#shop{width:min(380px,94vw);max-height:94dvh;padding:22px;border:1px solid #34465e;border-radius:28px;background:#111a28;color:var(--warm);text-align:center}
+#shop::backdrop{background:#030812bf}
+#shop h2{font-size:25px;margin:0 0 18px;font-weight:400}
+#partners{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+#partners button{flex-direction:column;gap:4px;font:18px Digits,system-ui;color:#c9d7e9;border-radius:17px;padding:7px 0;min-width:0}
+#partners button[aria-pressed=true]{background:#65ebc014;box-shadow:inset 0 0 0 2px var(--mint);color:var(--mint)}
+#partners svg{width:38px;height:38px}
+#tradeIcon,#quantity,#shop footer{display:flex;align-items:center;justify-content:center;gap:12px}
+#tradeIcon{margin:22px 0 5px;color:#ffda75;font-size:24px}
+#tradeIcon svg{width:50px;height:50px}
+#tradeIcon b{font:20px Digits,system-ui}
+#tradeRate,#remainder{font:16px/1.5 system-ui;color:#c6d7ea}
+#quantity{margin-top:20px}
+#pieces{min-width:82px;font-size:24px}
+#quantity button,#shop footer button{background:#23344a;border-radius:18px;min-width:44px;min-height:44px}
+#quantity button{font:24px system-ui;color:var(--mint)}
+#remainder{margin:12px 0 22px}
+#shop footer button{flex:1;font-size:18px}
+#shop #redeem{background:var(--mint);color:#092b22}
+#shop button:disabled{opacity:.4;cursor:default}
+@media(max-width:520px),(max-height:420px){#exchange{min-height:30px}.foot{gap:clamp(7px,2.5vw,13px);font-size:clamp(12px,3.3vw,14px)}}
+@media(max-width:355px){#shop{padding:14px}#history svg{display:none}.stock:has(.long){gap:1px}.stock:has(.long) svg{max-width:6vw}}
+@media(max-height:490px){
+ #shop{padding:12px}#shop h2{margin-bottom:5px;font-size:18px}
+ #partners button{flex-direction:row;gap:2px;font-size:14px}
+ #partners svg{width:24px;height:24px}
+ #tradeIcon{margin:5px 0 0;font-size:18px}#tradeIcon svg{width:30px;height:30px}
+ #quantity{margin-top:4px}#quantity button,#shop footer button{min-height:34px}
+ #remainder{margin:4px 0}#tradeRate,#remainder{font-size:14px}
+}
+@media(max-height:260px){
+ #shop{padding:6px 12px}
+ #shop h2{font-size:16px;margin:0}
+ #partners button{padding:4px 0}
+ #tradeIcon{margin:0}
+ #tradeIcon svg{width:24px;height:24px}
+}

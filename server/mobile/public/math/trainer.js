@@ -8,8 +8,8 @@ const Trainer=(()=>{
     {name:'满满',skill:'凑十',intro:[7,5,4,8,2]}
   ]
   const ranges=[10,20,100]
-  // Keep the lifetime count for validating progress. The inventory is derived,
-  // so reloading during delivery never deducts or awards a second time.
+  // Each current-rate treasure reserves its cost from the lifetime count.
+  // Direct battle prizes add the same credit and reservation together.
   const treasures=[
     {name:'海蓝宝石',cost:12},
     {name:'月亮石',cost:9},
@@ -19,15 +19,17 @@ const Trainer=(()=>{
   ]
   // Lifetime counts validate completed rounds. Only spendable rewards restart.
   function clearRewards(s){
-    return {...s,reward:0,groups:s.groups.map(g=>({...g,legacy:0,rewardBase:g.count}))}
+    return {...s,reward:0,groups:s.groups.map(g=>({...g,legacy:0,redeemed:0,rewardBase:g.count}))}
   }
   function stock(t,g,total=g.count){
-    return inventory(t,total-(g.rewardBase??0),g.legacy)
+    const buddies=total-(g.rewardBase??0)-g.legacy*6-g.redeemed*treasures[t].cost
+    return {buddies,items:g.legacy+g.redeemed}
   }
-  function inventory(t,total,legacy=0){
-    const {cost}=treasures[t]
-    const available=total-legacy*6
-    return {buddies:available%cost,items:legacy+Math.floor(available/cost)}
+  function redeem(s,t,quantity){
+    if(s.tab!=='intro'||!Number.isInteger(t)||!s.groups[t]||
+       !Number.isSafeInteger(quantity)||quantity<1||
+       stock(t,s.groups[t]).buddies<quantity*treasures[t].cost)return null
+    return {...s,groups:s.groups.map((g,i)=>i===t?{...g,redeemed:g.redeemed+quantity}:g)}
   }
   const starts={
     20:[null,[[12,5],[14,3],[15,8],[18,6],[20,9]],
@@ -83,7 +85,7 @@ const Trainer=(()=>{
   }
   function fresh(){
     return {tab:'intro',t:2,range:10,length:10,today:false,daily:null,mixed:false,mixes:{},focus:0,drills:{},reward:0,days:{},recent:[],
-      groups:types.map(()=>({...round(),count:0,legacy:0,wide:{},dailyN:0,dailyCount:0,stats:{}}))}
+      groups:types.map(()=>({...round(),count:0,legacy:0,redeemed:0,wide:{},dailyN:0,dailyCount:0,stats:{}}))}
   }
   const sizes=Array.from({length:20},(_,i)=>(i+1)*5)
   const goalKey=s=>s.today?'daily':s.mixed?'mixed':s.focus?'focus'+s.focus:'pick'+s.t
@@ -474,6 +476,10 @@ const Trainer=(()=>{
       if(saved.daily?.plan.length&&width(t,saved.daily.limit)>10)check(g.wide[saved.daily.limit])
       const base=g.rewardBase===undefined?0:g.rewardBase
       check(nat(base)&&nat(g.legacy)&&g.legacy*6<=g.count-base&&(!g.legacy||t===2||t===3))
+      // Freeze the old automatic exchanges once, before adding any new rewards.
+      const limit=Math.floor((g.count-base-g.legacy*6)/treasures[t].cost)
+      if(g.redeemed===undefined)g.redeemed=limit
+      check(nat(g.redeemed)&&g.redeemed<=limit)
       let rounds=0,total=0
       for(const [key,r] of [['10',g],...Object.entries(g.wide)]){
         check(key==='10'||(['20','100'].includes(key)&&width(t,100)>10))
@@ -509,5 +515,5 @@ const Trainer=(()=>{
     for(const key of ['t','range','length','goals','today','daily','mixed','mixes','focus','drills','days','groups','recent'])s[key]=saved[key]
     return s
   }
-  return {recordBattle,sizes,goal,goalKey,types,treasures,inventory,stock,clearRewards,decks,deck,lookup,fresh,current,single,question,answerLimit,transition,encode,decode,day,newDay,slowMs,fastMs,stage,stages,crossing,bridge}
+  return {recordBattle,sizes,goal,goalKey,types,treasures,redeem,stock,clearRewards,decks,deck,lookup,fresh,current,single,question,answerLimit,transition,encode,decode,day,newDay,slowMs,fastMs,stage,stages,crossing,bridge}
 })()

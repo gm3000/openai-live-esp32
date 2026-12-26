@@ -11,6 +11,24 @@ def sample(count=1, best=900):
     return json.dumps(dict(groups=[group]*5,t=2,focus=0,recent=[],mixes={},daily=None,today=False,mixed=False,days={},drills={'4@10':dict(**fields,best=best)},length=10,range=10))
 
 
+def test_manual_exchange_balances_and_old_snapshots():
+    s = json.loads(sample())
+    for g, cost in zip(s['groups'], m.TREASURE_COSTS):
+        g.update(count=cost+1, dailyCount=cost+1)
+        m.validate(json.dumps(s))
+        for n in (0, 1):
+            g['redeemed'] = n
+            m.validate(json.dumps(s))
+        for n in (2, -1, 0.5, True, None):
+            g['redeemed'] = n
+            with pytest.raises(ValueError):
+                m.validate(json.dumps(s))
+        g.update(redeemed=1, rewardBase=2)
+        with pytest.raises(ValueError):
+            m.validate(json.dumps(s))
+        g.update(redeemed=0)
+
+
 def test_import_retry_compare_swap_and_retention(tmp_path):
     def send(**kw):
         return m.exchange(tmp_path,kw)

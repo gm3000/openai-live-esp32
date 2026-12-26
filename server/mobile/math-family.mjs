@@ -17,6 +17,7 @@ const origin=new URL(url).origin
 function fixture(ms){
   let s=T.transition(T.fresh(),'focus4')
   while(s.tab==='play')s=T.transition(s,String(T.question(s).answer),ms)
+  for(const g of s.groups)delete g.redeemed
   return T.encode(s)
 }
 const old='stackchan.math.v1',cache='stackchan.math.family.v2'
@@ -164,6 +165,29 @@ try{
   assert.equal(await c.locator('.delivery').count(),0)
   assert.match(await c.textContent('#prize'),/\+3/)
   assert.deepEqual(skipped,[])
+  await c.waitForFunction(()=>!family.pending())
+  await b.reload()
+  await ready(b)
+  await b.evaluate(()=>{
+    let s=state
+    for(let i=0;i<4;i++){
+      s=transition(s,'pick2')
+      while(s.tab==='play')s=transition(s,String(question(s).answer),900)
+      s=transition(s,'back')
+    }
+    setMode(s)
+  })
+  await ready(b)
+  await b.reload()
+  await ready(b)
+  const stock=p=>p.evaluate(()=>Trainer.stock(2,state.groups[2]))
+  assert.deepEqual(await stock(b),{buddies:15,items:1})
+  await b.click('#exchange')
+  await b.click('#redeem')
+  await b.waitForFunction(()=>!locked&&!family.pending())
+  await a.reload()
+  await ready(a)
+  assert.deepEqual(await stock(a),{buddies:0,items:2})
   console.log(type+': paired simulation, two legacy imports, retry after lost response, third device, score, reset, 200 problems and unique battle reward passed')
 } finally {
   await browser.close()

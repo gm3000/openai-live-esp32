@@ -59,29 +59,34 @@ const FamilyMath=(()=>{
        out.wide={...g.wide}
        for(const [k,r] of Object.entries(h.wide))out.wide[k]=g.wide[k]?combineRounds(g.wide[k],r):r
        out.legacy=g.legacy+h.legacy
+       out.redeemed=g.redeemed+h.redeemed
        out.rewardBase=(g.rewardBase||0)+(h.rewardBase||0)
      }else{
        // A simultaneous change keeps the server's active plans. Extra independent
        // answers use the same non-plan accounting as mixed practice.
        for(const k of Object.keys(h.wide))if(!out.wide[k])out.wide[k]={...h.wide[k],plan:[],slot:0,round:0,long:undefined,blocks:undefined,streak:0,help:false}
        const spent=(h.rewardBase||0)-(prev.rewardBase||0)
-       if(spent>0){
-         const moves=localBattles.filter(r=>r.team===t)
-         if(h.legacy===prev.legacy&&spent===moves.reduce((sum,r)=>sum-Math.min(0,r.delta),0)){
-           // Reapply losses against the live remainder. Neither a converted
-           // treasure nor a grandfathered one can pay a simultaneous loss.
-           let total=g.count
-           for(const move of moves){
-             if(move.win)total+=move.delta
-             else{
-               move.delta=-Math.min(-move.delta,Trainer.stock(t,g,total).buddies)
-               out.rewardBase=(out.rewardBase||0)-move.delta
-             }
-           }
-         }else{
-           out.rewardBase=Math.max(g.rewardBase||0,h.rewardBase)
-           out.legacy=0
+       const losses=localBattles.filter(r=>r.team===t&&r.delta<0)
+       const added=h.count-prev.count
+       if(h.legacy<prev.legacy||h.redeemed<prev.redeemed||spent>losses.reduce((sum,r)=>sum-r.delta,0)){
+         // A local reset clears the old balance, not concurrent earnings.
+         out.rewardBase=Math.max(g.rewardBase||0,h.rewardBase||0)
+         out.legacy=h.legacy
+         out.redeemed=h.redeemed
+       }else{
+         // Two devices can spend the same partners before either reconnects.
+         // Reserve direct prizes first. Never partially fill a manual order.
+         const cost=Trainer.treasures[t].cost
+         const prizes=localBattles.filter(r=>r.team===t&&r.win&&r.delta===cost).length
+         const requested=h.redeemed-prev.redeemed-prizes
+         let available=Trainer.stock(t,g).buddies+added-prizes*cost
+         out.redeemed+=prizes
+         for(const move of losses){
+           move.delta=-Math.min(-move.delta,available)
+           available+=move.delta
+           out.rewardBase=(out.rewardBase||0)-move.delta
          }
+         if(requested>0&&requested*cost<=available)out.redeemed+=requested
        }
      }
      out.count=g.count+h.count-(prev?.count||0)
@@ -138,7 +143,13 @@ const FamilyMath=(()=>{
          let c=read()
          if(!c){
            const old=storage.getItem(legacyKey)
-           const source=old?Trainer.encode(Trainer.decode(old)):null
+           // Preserve the pre-upgrade import receipt, keyed by the source bytes.
+           const original=old&&Trainer.decode(old)
+           if(original){
+             const {groups}=JSON.parse(old)
+             original.groups.forEach((g,i)=>{if(groups[i].redeemed===undefined)delete g.redeemed})
+           }
+           const source=original?Trainer.encode(original):null
            const head=await send({rev:0})
            if(read())continue
            const base=head.raw||null

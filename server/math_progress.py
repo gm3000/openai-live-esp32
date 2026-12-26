@@ -8,6 +8,7 @@ import zlib
 from contextlib import closing
 
 MAX_BODY = 16 * 1024 * 1024
+TREASURE_COSTS = (12, 9, 15, 15, 9)
 
 
 def validate(raw):
@@ -71,13 +72,15 @@ def validate(raw):
         check_round(data['daily'])
     for r in data['mixes'].values():
         check_round(r)
-    for g in data['groups']:
+    for g, cost in zip(data['groups'], TREASURE_COSTS):
         if not isinstance(g, dict) or not isinstance(g.get('stats'), dict) or not isinstance(g.get('wide'), dict):
             raise ValueError()
         n = g['dailyN']
         if not all(map(nat, (n,g['dailyCount'],g['count'],g.get('rewardBase',0),g['legacy']))):
             raise ValueError()
-        if g.get('rewardBase',0)+6*g['legacy'] > g['count']:
+        redeemed = g.get('redeemed', 0)  # Legacy clients omit this field.
+        if (not nat(redeemed) or
+                g.get('rewardBase',0)+6*g['legacy']+cost*redeemed > g['count']):
             raise ValueError()
         rounds = 0
         for r in (g,*g['wide'].values()):
